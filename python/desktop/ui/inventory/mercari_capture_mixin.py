@@ -465,12 +465,30 @@ def _sync_purchase_evidence_ok(job: Dict[str, Any], fields: Dict[str, str]) -> N
                 if str(shared) not in sys.path:
                     sys.path.insert(0, str(shared))
                 break
-        from hit_snapshot import mark_purchase_evidence_ok_by_listing_url
+        from hit_snapshot import (
+            mark_purchase_evidence_ok,
+            mark_purchase_evidence_ok_by_listing_url,
+        )
 
         paths = [str(fields.get(col) or "").strip() for col in EVIDENCE_IMAGE_COLS]
+        cleaned = [p for p in paths if p]
+        token = str(job.get("purchase_token") or "").strip()
+        if not token:
+            idx = str(job.get("index") or "")
+            if idx.startswith("purchase:"):
+                token = idx.split(":", 1)[-1].strip()
+        if token:
+            mark_purchase_evidence_ok(
+                token,
+                ok=True,
+                image_paths=cleaned,
+                source="screenshot",
+                via="info_capture",
+            )
+            return
         mark_purchase_evidence_ok_by_listing_url(
             str(job.get("url") or ""),
-            image_paths=[p for p in paths if p],
+            image_paths=cleaned,
             source="screenshot",
             via="info_capture",
         )
@@ -618,11 +636,13 @@ class InventoryMercariCaptureMixin:
         confirm_message: Optional[str] = None,
         quiet: bool = False,
         all_rows: bool = False,
+        ask_confirm: bool = True,
     ) -> None:
         """出品URLがあるメルカリ行を撮影し、証憑列へ保存する。
 
         jobs を渡すと一覧選択ではなく、そのジョブだけを撮る（行の編集用）。
         all_rows=True のときは表の選択に関係なく、フィルタ後の全行を対象にする。
+        ask_confirm=False のときは確認ダイアログを出さない（購入一覧キュー用）。
         """
         def _give_up() -> None:
             if on_fail is None:
@@ -669,23 +689,24 @@ class InventoryMercariCaptureMixin:
         if not root:
             _give_up()
             return
-        if confirm_message:
-            prompt = confirm_message
-        else:
-            skip_note = (
-                f"\nすでに画像がある枠は上書きしません（証憑そろい済み {skipped_complete} 件はスキップ）。"
-                if skipped_complete
-                else "\nすでに画像がある枠は上書きしません。"
-            )
-            prompt = (
-                f"メルカリ {len(jobs)} 件を撮影して、各行の証憑に保存します。{skip_note}\n"
-                "いま開いている、ログイン済みのChromeで撮ります。\n"
-                "最初の1回だけ、Chromeに拡張機能を入れる案内が出ます。"
-            )
-        answer = QMessageBox.question(self, "情報撮影", prompt)
-        if answer != QMessageBox.Yes:
-            _give_up()
-            return
+        if ask_confirm:
+            if confirm_message:
+                prompt = confirm_message
+            else:
+                skip_note = (
+                    f"\nすでに画像がある枠は上書きしません（証憑そろい済み {skipped_complete} 件はスキップ）。"
+                    if skipped_complete
+                    else "\nすでに画像がある枠は上書きしません。"
+                )
+                prompt = (
+                    f"メルカリ {len(jobs)} 件を撮影して、各行の証憑に保存します。{skip_note}\n"
+                    "いま開いている、ログイン済みのChromeで撮ります。\n"
+                    "最初の1回だけ、Chromeに拡張機能を入れる案内が出ます。"
+                )
+            answer = QMessageBox.question(self, "情報撮影", prompt)
+            if answer != QMessageBox.Yes:
+                _give_up()
+                return
         thread = _MercariCaptureThread(jobs, root)
         thread.login_needed.connect(self._on_mercari_login_needed)
         thread.status.connect(self._on_mercari_capture_status)
@@ -896,7 +917,13 @@ class InventoryMercariCaptureMixin:
             if item.get("error"):
                 errors.append(f"{item.get('title') or item.get('url')}: {item.get('error')}")
                 continue
-            self._write_mercari_fields(item.get("index"), fields)
+            label = item.get("index")
+            # 購入一覧キュー（purchase:token）は台帳証憑OKは _save_job 側で同期済み。
+            # ネット仕入に同じURLがあれば証憑列も埋める。
+            if isinstance(label, str) and label.startswith("purchase:"):
+                self._write_mercari_fields_by_listing_url(item.get("url"), fields)
+            else:
+                self._write_mercari_fields(label, fields)
             saved_items.append(item)
             saved += 1
         callback = getattr(self, "_info_capture_on_done", None)
@@ -927,7 +954,25 @@ class InventoryMercariCaptureMixin:
             except Exception:
                 pass
 
+    def _write_mercari_fields_by_listing_url(self, listing_url: Any, fields: Dict[str, str]) -> None:
+        """出品URLが一致するネット仕入行へ証憑を書く（購入一覧キュー用）。"""
+        needle = normalize_mercari_item_url(listing_url)
+        if not needle:
+            return
+        for frame_name in ("filtered_data", "inventory_data"):
+            frame = getattr(self, frame_name, None)
+            if frame is None or "出品URL" not in getattr(frame, "columns", []):
+                continue
+            for label in list(frame.index):
+                row_url = normalize_mercari_item_url(frame.at[label, "出品URL"])
+                if row_url and row_url == needle:
+                    self._write_mercari_fields(label, fields)
+
     def _write_mercari_fields(self, label: Any, fields: Dict[str, str]) -> None:
+        if label is None:
+            return
+        if isinstance(label, str) and label.startswith("purchase:"):
+            return
         protect_cols = set(EVIDENCE_IMAGE_COLS) | set(EVIDENCE_URL_COLS) | {EVIDENCE_FOLDER_COL}
         for frame_name in ("filtered_data", "inventory_data"):
             frame = getattr(self, frame_name, None)

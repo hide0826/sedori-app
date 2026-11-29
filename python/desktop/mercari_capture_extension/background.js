@@ -302,6 +302,42 @@ async function preparePageForShot(tabId) {
  * 取引画面の DOM から出品者名を取る（スクショ外・OCR欠落対策）。
  * 画面をスクロールしなくても、DOM 上にあれば取得できる。
  */
+/**
+ * 取引画面の DOM から購入日時・商品IDを取る（古物台帳用）。
+ */
+async function extractTransactionMetaFromDom(tabId) {
+  try {
+    const [res] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => {
+        const text = document.body && document.body.innerText ? document.body.innerText : "";
+        let purchase_datetime = "";
+        const dm = text.match(
+          /購入日時\s*[:：]?\s*(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日(?:\s+(\d{1,2})\s*[:：時]\s*(\d{1,2}))?/
+        );
+        if (dm) {
+          const y = dm[1];
+          const mo = String(dm[2]).padStart(2, "0");
+          const da = String(dm[3]).padStart(2, "0");
+          purchase_datetime = `${y}-${mo}-${da}`;
+          if (dm[4] != null && dm[5] != null) {
+            purchase_datetime += ` ${String(dm[4]).padStart(2, "0")}:${String(dm[5]).padStart(2, "0")}`;
+          }
+        }
+        let item_id = "";
+        const im = text.match(/商品ID\s*[:：]?\s*(m\d{8,16})/i) || text.match(/\b(m\d{8,16})\b/i);
+        if (im) {
+          item_id = im[1];
+        }
+        return { purchase_datetime, item_id };
+      },
+    });
+    return (res && res.result) || { purchase_datetime: "", item_id: "" };
+  } catch (err) {
+    return { purchase_datetime: "", item_id: "" };
+  }
+}
+
 async function extractSellerNameFromDom(tabId) {
   try {
     const [res] = await chrome.scripting.executeScript({
@@ -502,6 +538,7 @@ async function captureJob(job, baseUrl, token) {
   }
   tab = await chrome.tabs.get(created.id);
   const sellerName = await extractSellerNameFromDom(created.id);
+  const meta = await extractTransactionMetaFromDom(created.id);
   const transaction = await shot(tab);
   await postJson(baseUrl, "/result", {
     token,
@@ -509,6 +546,8 @@ async function captureJob(job, baseUrl, token) {
     status: "ok",
     images: [top, desc, transaction],
     seller_name: sellerName || "",
+    purchase_datetime: (meta && meta.purchase_datetime) || "",
+    item_id: (meta && meta.item_id) || "",
   });
   try {
     await chrome.tabs.remove(created.id);

@@ -44,6 +44,7 @@ try:
         normalize_rule369,
         purchase_to_inventory_row,
         resolve_hirio_shared_dir,
+        unmark_imported,
     )
     from services.standby_ai_plan import StandbyAiPlan
 except ImportError:
@@ -53,6 +54,7 @@ except ImportError:
         normalize_rule369,
         purchase_to_inventory_row,
         resolve_hirio_shared_dir,
+        unmark_imported,
     )
     from desktop.services.standby_ai_plan import StandbyAiPlan  # type: ignore
 
@@ -534,16 +536,15 @@ class HitStandbyDialog(QDialog):
                 imported = bool(item.get("imported"))
 
                 check = QTableWidgetItem()
+                # 送済でも再送できる（ネット仕入に入らなかったとき用）
                 check.setFlags(
                     Qt.ItemFlag.ItemIsUserCheckable
                     | Qt.ItemFlag.ItemIsEnabled
                     | Qt.ItemFlag.ItemIsSelectable
                 )
+                check.setCheckState(Qt.CheckState.Unchecked)
                 if imported:
-                    check.setFlags(Qt.ItemFlag.ItemIsSelectable)
-                    check.setCheckState(Qt.CheckState.Unchecked)
-                else:
-                    check.setCheckState(Qt.CheckState.Unchecked)
+                    check.setToolTip("送済です。ネット仕入に無いときはチェックして再送できます。")
                 check.setData(Qt.ItemDataRole.UserRole, row)
                 check.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 self.table.setItem(row, _COL_CHECK, check)
@@ -1011,6 +1012,24 @@ class HitStandbyDialog(QDialog):
             )
             return
 
+        resent = [
+            (str(self._items[r].get("title") or "")[:40] or "(無題)")
+            for r in rows
+            if 0 <= r < len(self._items) and self._items[r].get("imported")
+        ]
+        if resent:
+            ans = QMessageBox.question(
+                self,
+                "スタンバイ再送",
+                "送済の商品が "
+                f"{len(resent)} 件含まれます。\n"
+                "ネット仕入に入っていないときは再送できます。\n"
+                "再送しますか？\n\n"
+                "※HIRIO本体は1つだけ起動してください（複数起動だと別窓に入ることがあります）。",
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+
         ok_count = 0
         skip: List[str] = []
         errors: List[str] = []
@@ -1019,15 +1038,17 @@ class HitStandbyDialog(QDialog):
                 continue
             item = self._items[row]
             title = (str(item.get("title") or "")[:40]) or "(無題)"
-            if item.get("imported"):
-                skip.append(f"{title}（送済）")
-                continue
             asin = str(item.get("asin") or "").strip()
             if not asin:
                 skip.append(f"{title}（ASINなし）")
                 continue
             plan = self._ensure_plan(item)
             try:
+                if item.get("imported"):
+                    try:
+                        unmark_imported(str(item.get("token") or ""))
+                    except Exception:
+                        pass
                 inv_row = purchase_to_inventory_row(
                     item,
                     rule369=str(plan.get("rule369") or "6"),

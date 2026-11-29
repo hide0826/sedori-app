@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set
@@ -99,6 +100,26 @@ def mark_imported(token: str, *, shared: Optional[Path] = None) -> None:
             "at": datetime.now().astimezone().isoformat(timespec="seconds"),
         },
     )
+
+
+def unmark_imported(token: str, *, shared: Optional[Path] = None) -> bool:
+    """送済印を外す（ネット仕入へ再送できるようにする）。"""
+    token = (token or "").strip()
+    if not token:
+        return False
+    path = imported_path(shared)
+    if not path.is_file():
+        return False
+    rows = [r for r in _iter_jsonl(path)]
+    kept = [r for r in rows if str(r.get("token") or "").strip() != token]
+    if len(kept) == len(rows):
+        return False
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("w", encoding="utf-8") as fh:
+        for row in kept:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    tmp.replace(path)
+    return True
 
 
 def _image_abs_paths(row: Dict[str, Any], shared: Optional[Path] = None) -> List[Path]:
@@ -534,7 +555,259 @@ def purchase_to_inventory_row(
         "TP3": tp3_val if tp3_val else "",
         "tp3": tp3_val if tp3_val else "",
     }
+    apply_web_evidence_to_inventory_row(row, purchase=raw if isinstance(raw, dict) else None)
     return row
+
+
+def _ensure_hit_snapshot_on_path() -> None:
+    """hit_snapshot.py がある shared（コード置き場）を sys.path へ。データ用 tmp とは別。"""
+    candidates: List[Path] = []
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        cand = parent / "shared"
+        if (cand / "hit_snapshot.py").is_file():
+            candidates.append(cand)
+            break
+    for cand in (
+        resolve_hirio_shared_dir(),
+        Path(r"C:\HIRIO\shared"),
+        Path(r"D:\HIRIO\shared"),
+    ):
+        if (cand / "hit_snapshot.py").is_file():
+            candidates.append(cand)
+    for cand in candidates:
+        text = str(cand)
+        if text not in sys.path:
+            sys.path.insert(0, text)
+        return
+
+
+def _enrich_purchase_meta_from_transaction_image(purchase: Dict[str, Any]) -> None:
+    """
+    evidence_purchase_datetime が無いとき、証憑3枚目（取引画面）を OCR して補完する。
+
+    成功したら purchase 辞書を更新し、台帳へも保存する。
+    """
+    if not isinstance(purchase, dict):
+        return
+    if str(purchase.get("evidence_purchase_datetime") or "").strip():
+        return
+    # SHOP は取引画面なし
+    try:
+        from hit_snapshot import is_mercari_shop, resolve_evidence_image_files
+    except Exception:
+        return
+    if is_mercari_shop(purchase):
+        return
+    paths = resolve_evidence_image_files(purchase)
+    if len(paths) < 3:
+        return
+    tx_path = paths[2]
+    if not tx_path.is_file():
+        return
+    try:
+        from ui.inventory.mercari_capture_mixin import (  # noqa: WPS433
+            _ocr_transaction_text_fast,
+        )
+    except ImportError:
+        try:
+            from desktop.ui.inventory.mercari_capture_mixin import (  # type: ignore
+                _ocr_transaction_text_fast,
+            )
+        except ImportError:
+            return
+    try:
+        from services.flea_market_evidence_ocr import parse_transaction_ocr_text
+    except ImportError:
+        try:
+            from desktop.services.flea_market_evidence_ocr import (  # type: ignore
+                parse_transaction_ocr_text,
+            )
+        except ImportError:
+            return
+
+    try:
+        text = _ocr_transaction_text_fast(str(tx_path))
+        parsed = parse_transaction_ocr_text(text or "")
+    except Exception:
+        return
+
+    seller = str(getattr(parsed, "seller_name", "") or "").strip()
+    pdt = str(getattr(parsed, "purchase_datetime", "") or "").strip()
+    item = str(getattr(parsed, "item_id", "") or "").strip()
+    if not (seller or pdt or item):
+        return
+
+    if pdt:
+        purchase["evidence_purchase_datetime"] = pdt
+    if seller and not str(purchase.get("evidence_seller_name") or "").strip():
+        purchase["evidence_seller_name"] = seller
+    if item and not str(purchase.get("evidence_item_id") or "").strip():
+        purchase["evidence_item_id"] = item
+
+    token = str(purchase.get("token") or "").strip()
+    if not token:
+        return
+    try:
+        from hit_snapshot import patch_purchase_evidence_meta
+
+        patch_purchase_evidence_meta(
+            token,
+            seller_name=seller or None,
+            purchase_datetime=pdt or None,
+            item_id=item or None,
+        )
+    except Exception:
+        pass
+
+
+def apply_web_evidence_to_inventory_row(
+    row: Dict[str, Any],
+    *,
+    purchase: Optional[Dict[str, Any]] = None,
+    only_if_empty: bool = True,
+    copy_to_local_root: bool = True,
+    enrich_ocr: bool = True,
+) -> Dict[str, Any]:
+    """
+    Web証憑（hit_snapshots）と古物用メタをネット仕入行へ載せる。
+
+    only_if_empty=True のとき、既に値／画像がある欄は触らない。
+    enrich_ocr=False なら取引画面OCRをしない（行編集の起動を速くする）。
+    """
+    if not isinstance(row, dict):
+        return {}
+
+    _ensure_hit_snapshot_on_path()
+
+    from hit_snapshot import (  # noqa: WPS433
+        find_purchase_for_inventory_row,
+        ledger_fields_from_purchase,
+        resolve_evidence_image_files,
+    )
+
+    purchase_row = purchase if isinstance(purchase, dict) and purchase else None
+    if purchase_row is None:
+        purchase_row = find_purchase_for_inventory_row(row)
+    if purchase_row is None:
+        return {}
+
+    # 撮影メタが無い古い証憑は、取引画面スクショから購入日時などを補完
+    if enrich_ocr:
+        _enrich_purchase_meta_from_transaction_image(purchase_row)
+
+    applied: Dict[str, Any] = {}
+    fields = ledger_fields_from_purchase(purchase_row)
+    has_mercari_dt = bool(
+        str(purchase_row.get("evidence_purchase_datetime") or "").strip()
+    )
+    for key, value in fields.items():
+        text = str(value or "").strip()
+        if not text:
+            continue
+        current = str(row.get(key) or "").strip()
+        # メルカリ購入日時があれば仕入れ日は常にそれに合わせる（入力日 at を上書き）
+        if key == "仕入れ日" and has_mercari_dt:
+            if current != text:
+                row[key] = text
+                applied[key] = text
+            continue
+        if only_if_empty and current:
+            continue
+        row[key] = text
+        applied[key] = text
+
+    image_paths = resolve_evidence_image_files(purchase_row)
+    if not image_paths:
+        return applied
+
+    try:
+        from services.flea_market_evidence_service import (  # noqa: WPS433
+            EVIDENCE_IMAGE_COLS,
+            record_fields_from_save,
+            save_evidence_bundle,
+        )
+    except ImportError:
+        from desktop.services.flea_market_evidence_service import (  # type: ignore
+            EVIDENCE_IMAGE_COLS,
+            record_fields_from_save,
+            save_evidence_bundle,
+        )
+
+    def _slot_empty(idx: int) -> bool:
+        col = EVIDENCE_IMAGE_COLS[idx] if idx < len(EVIDENCE_IMAGE_COLS) else ""
+        path = str(row.get(col) or "").strip()
+        return not path
+
+    need_fill = (not only_if_empty) or all(_slot_empty(i) for i in range(3))
+    # 一部だけ埋まっているときは空スロットだけ Web パスを入れる
+    if only_if_empty and not need_fill:
+        for i, src in enumerate(image_paths[:3]):
+            if i >= len(EVIDENCE_IMAGE_COLS):
+                break
+            if not _slot_empty(i):
+                continue
+            row[EVIDENCE_IMAGE_COLS[i]] = str(src)
+            applied[EVIDENCE_IMAGE_COLS[i]] = str(src)
+        return applied
+
+    root = ""
+    if copy_to_local_root:
+        try:
+            from utils.settings_helper import get_purchase_evidence_local_root
+        except ImportError:
+            try:
+                from desktop.utils.settings_helper import (  # type: ignore
+                    get_purchase_evidence_local_root,
+                )
+            except ImportError:
+                get_purchase_evidence_local_root = None  # type: ignore
+        if get_purchase_evidence_local_root is not None:
+            try:
+                root = str(get_purchase_evidence_local_root() or "").strip()
+            except Exception:
+                root = ""
+
+    if root and Path(root).is_dir():
+        slots: List[Optional[str]] = [None, None, None]
+        for i, src in enumerate(image_paths[:3]):
+            slots[i] = str(src)
+        try:
+            result = save_evidence_bundle(
+                root=root,
+                purchase_datetime=str(row.get("仕入れ日") or ""),
+                store_value=str(row.get("仕入先") or row.get("仕入チャネル") or ""),
+                asin=str(row.get("ASIN") or ""),
+                slot_sources=slots,
+                upload_to_gcs=False,
+            )
+            for col, val in record_fields_from_save(result).items():
+                if only_if_empty and str(row.get(col) or "").strip():
+                    continue
+                row[col] = val
+                applied[col] = val
+            return applied
+        except Exception:
+            # コピー失敗時は共有パスを直接載せる
+            pass
+
+    # ローカル証憑ルート未設定／コピー失敗 → shared の絶対パスを載せる
+    for i, src in enumerate(image_paths[:3]):
+        if i >= len(EVIDENCE_IMAGE_COLS):
+            break
+        if only_if_empty and not _slot_empty(i):
+            continue
+        row[EVIDENCE_IMAGE_COLS[i]] = str(src)
+        applied[EVIDENCE_IMAGE_COLS[i]] = str(src)
+    # フォルダヒント（共有 evidence ディレクトリ）
+    try:
+        folder = str(image_paths[0].parent)
+        if (not only_if_empty) or not str(row.get("証憑フォルダ") or "").strip():
+            row["証憑フォルダ"] = folder
+            applied["証憑フォルダ"] = folder
+    except Exception:
+        pass
+    return applied
 
 
 def _date_from_iso(value: str) -> str:

@@ -271,6 +271,8 @@ class InventoryCsvImportMixin:
             self.export_listing_btn.setEnabled(True)
             self.antique_register_btn.setEnabled(True)
             self.update_data_count()
+            if hasattr(self, "_persist_inventory_session"):
+                self._persist_inventory_session()
 
             total_rows = len(self.inventory_data) if self.inventory_data is not None else 0
             if show_message:

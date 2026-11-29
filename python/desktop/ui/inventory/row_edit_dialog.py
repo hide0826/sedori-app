@@ -656,6 +656,7 @@ class InventoryRowEditDialog(QDialog):
             if layout is not None:
                 layout.insertWidget(0, panel)
         self.evidence_panel = panel
+        self._fill_web_evidence_if_empty()
         self.setMinimumWidth(980)
         self.setMinimumHeight(760)
         app = QApplication.instance()
@@ -664,6 +665,68 @@ class InventoryRowEditDialog(QDialog):
         scroll = getattr(self, "_scroll_area", None)
         if scroll is not None:
             QTimer.singleShot(0, lambda: scroll.verticalScrollBar().setValue(0))
+
+    def _fill_web_evidence_if_empty(self) -> None:
+        """Web証憑・古物メタを、空のスロット／欄だけ埋める。"""
+        try:
+            from services.hit_standby import apply_web_evidence_to_inventory_row
+        except ImportError:
+            try:
+                from desktop.services.hit_standby import (  # type: ignore
+                    apply_web_evidence_to_inventory_row,
+                )
+            except ImportError:
+                return
+
+        snapshot = dict(self.row_data)
+        for col in (
+            "出品URL",
+            "仕入れ日",
+            "ASIN",
+            "商品名",
+            "コメント",
+            "取引ID",
+            "ユーザー名",
+            "証憑画像1",
+            "証憑画像2",
+            "証憑画像3",
+            "証憑フォルダ",
+        ):
+            text = self._widget_text(col) if col not in (
+                "証憑画像1",
+                "証憑画像2",
+                "証憑画像3",
+                "証憑フォルダ",
+            ) else str(snapshot.get(col) or "")
+            if text:
+                snapshot[col] = text
+        # パネル上の既存画像パスも優先（上書き防止）
+        panel = self.evidence_panel
+        if panel is not None:
+            for i, path in enumerate(panel.slot_source_paths()):
+                col = f"証憑画像{i + 1}"
+                if path:
+                    snapshot[col] = path
+
+        applied = apply_web_evidence_to_inventory_row(
+            snapshot,
+            only_if_empty=True,
+            copy_to_local_root=True,
+            # 行編集を開くたびに取引画面OCRすると固まるので起動時はしない
+            enrich_ocr=False,
+        )
+        if not applied:
+            return
+
+        for col, value in applied.items():
+            if col.startswith("証憑"):
+                self.row_data[col] = value
+            else:
+                self._set_widget_text(str(col), str(value), only_if_empty=True)
+                self.row_data[col] = value
+
+        if panel is not None:
+            panel.load_existing_row(self.row_data)
 
     def _on_info_capture_clicked(self) -> None:
         """行の編集から情報撮影（この行だけ）。既存画像は上書きしない。"""
@@ -798,12 +861,54 @@ class InventoryRowEditDialog(QDialog):
         self._remove_evidence_event_filter()
         super().reject()
 
+    def _evidence_slots_unchanged(self, panel) -> bool:
+        """証憑スロットが開いた時点から変わっていなければ True。"""
+        if panel is None:
+            return True
+        current = panel.slot_source_paths()
+        for i in range(3):
+            cur = str((current[i] if i < len(current) else "") or "").strip()
+            orig = str(self.row_data.get(f"証憑画像{i + 1}") or "").strip()
+            slot = panel.slots[i] if i < len(panel.slots) else None
+            has_img = bool(
+                slot is not None
+                and getattr(slot, "image", None) is not None
+                and not slot.image.isNull()
+            )
+            # 貼り付け直後など、画像はあるがパス未確定 → 変更あり
+            if has_img and not cur:
+                return False
+            if not cur and not orig:
+                continue
+            try:
+                if not cur or not orig:
+                    return False
+                if Path(cur).resolve() != Path(orig).resolve():
+                    return False
+            except Exception:
+                if cur != orig:
+                    return False
+        return True
+
     def _commit_evidence_panel(self) -> bool:
         panel = self.evidence_panel
         if panel is None:
             return True
+        if not panel.has_any_image():
+            return True
+
+        # 証憑が変わっていなければ OCR／GCS をせずすぐ閉じる（行テキスト編集が速い）
+        if self._evidence_slots_unchanged(panel):
+            return True
+
         parsed = panel.ocr_result()
-        if panel.has_any_image() and not parsed.has_core_fields():
+        # 取引ID・ユーザー名が空のときだけ自動OCR（毎回OCRすると数秒〜数十秒かかる）
+        need_ocr = (
+            not parsed.has_core_fields()
+            and not self._widget_text("取引ID")
+            and not self._widget_text("ユーザー名")
+        )
+        if need_ocr:
             # ここでOCR完了通知を出すと、手入力したユーザー名が上書きされる
             blocked = False
             try:
@@ -819,8 +924,6 @@ class InventoryRowEditDialog(QDialog):
         self._apply_ocr_fields_to_widgets(parsed, only_if_empty=True)
         if panel.should_apply_datetime() and parsed.purchase_datetime:
             self._set_widget_text("仕入れ日", parsed.purchase_datetime)
-        if not panel.has_any_image():
-            return True
         try:
             from utils.settings_helper import (
                 get_purchase_evidence_local_root,
@@ -850,6 +953,11 @@ class InventoryRowEditDialog(QDialog):
             markets = StoreDatabase().list_flea_markets(active_only=False)
         except Exception:
             markets = []
+        # 既存のクラウドURLがあれば再アップロードしない（OKを速くする）
+        existing_urls = [
+            str(self.row_data.get(f"証憑URL{i}") or "").strip() for i in (1, 2, 3)
+        ]
+        need_gcs = not any(existing_urls)
         try:
             result = save_evidence_bundle(
                 root=root,
@@ -858,14 +966,19 @@ class InventoryRowEditDialog(QDialog):
                 asin=asin,
                 slot_sources=temps,
                 flea_markets=markets,
-                upload_to_gcs=True,
+                upload_to_gcs=need_gcs,
             )
         except Exception as exc:
             QMessageBox.warning(self, "証憑", f"ローカル保存に失敗しました:\n{exc}")
             return False
         finally:
             panel.cleanup_temps()
-        self._evidence_extra_fields = record_fields_from_save(result)
+        fields = record_fields_from_save(result)
+        if not need_gcs:
+            for i, url in enumerate(existing_urls):
+                if url:
+                    fields[f"証憑URL{i + 1}"] = url
+        self._evidence_extra_fields = fields
         if result.gcs_error:
             QMessageBox.warning(
                 self,

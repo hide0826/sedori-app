@@ -103,9 +103,12 @@ from .support import (
 from .snapshot_dialog import CombinedSnapshotDialog, StockProductPickDialog
 from .work_snapshot_dialog import WorkSnapshotPickDialog
 from services.inventory_work_snapshot import (
+    clear_session_records,
     delete_work_snapshot,
     list_work_snapshots,
+    load_session_records,
     load_work_snapshot,
+    save_session_records,
     save_work_snapshot,
 )
 from services.flea_market_evidence_service import (
@@ -271,12 +274,54 @@ class InventoryPersistenceMixin:
             snapshot_name=str(payload.get("name") or ""),
         )
 
+    def _persist_inventory_session(self) -> None:
+        """ネット仕入の作業中一覧をディスクへ残す（再起動後も復元）。"""
+        if not getattr(self, "is_online_mode", False):
+            return
+        try:
+            if hasattr(self, "sync_inventory_data_from_table"):
+                try:
+                    self.sync_inventory_data_from_table()
+                except Exception:
+                    pass
+            records = self._work_snapshot_records()
+            save_session_records(self._work_snapshot_mode(), records)
+        except Exception as exc:
+            print(f"[inventory-session] save failed: {exc}")
+
+    def _restore_inventory_session(self) -> None:
+        """起動時にネット仕入の作業中一覧を戻す。"""
+        if not getattr(self, "is_online_mode", False):
+            return
+        try:
+            records = load_session_records(self._work_snapshot_mode())
+        except Exception as exc:
+            print(f"[inventory-session] load failed: {exc}")
+            return
+        if not records:
+            return
+        self._apply_work_snapshot_records(
+            records,
+            replace=True,
+            snapshot_name="前回の作業",
+            quiet=True,
+        )
+
+    def _clear_inventory_session(self) -> None:
+        if not getattr(self, "is_online_mode", False):
+            return
+        try:
+            clear_session_records(self._work_snapshot_mode())
+        except Exception as exc:
+            print(f"[inventory-session] clear failed: {exc}")
+
     def _apply_work_snapshot_records(
         self,
         records: List[Dict[str, Any]],
         *,
         replace: bool,
         snapshot_name: str,
+        quiet: bool = False,
     ) -> None:
         try:
             extra = pd.DataFrame(records).fillna("")
@@ -317,13 +362,19 @@ class InventoryPersistenceMixin:
                 self.generate_sku_btn.setEnabled(True)
                 self.export_listing_btn.setEnabled(True)
                 self.antique_register_btn.setEnabled(True)
+                if hasattr(self, "data_clear_btn"):
+                    self.data_clear_btn.setEnabled(True)
+                if hasattr(self, "data_delete_row_btn"):
+                    self.data_delete_row_btn.setEnabled(True)
             total = len(self.inventory_data)
+            self.data_loaded.emit(total)
+            if quiet:
+                return
             if replace or not had_rows:
                 message = f"「{snapshot_name}」を呼び出しました（{total}件）。"
             else:
                 message = f"「{snapshot_name}」の{len(records)}件をうしろに追加しました（合計{total}件）。"
             QMessageBox.information(self, "スナップ呼出", message)
-            self.data_loaded.emit(total)
         except Exception as exc:
             QMessageBox.critical(self, "スナップ呼出", f"呼び出しに失敗しました。\n{exc}")
 

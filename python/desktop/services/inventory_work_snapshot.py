@@ -110,3 +110,50 @@ def delete_work_snapshot(mode: str, snapshot_id: str, root: Optional[Path] = Non
     (folder / f"{snapshot_id}.json").unlink(missing_ok=True)
     items = [row for row in list_work_snapshots(mode, root) if str(row.get("id")) != str(snapshot_id)]
     _write_index(mode, items, root)
+
+
+SESSION_FILE = "session_current.json"
+
+
+def _session_path(mode: str, root: Optional[Path] = None) -> Path:
+    return _mode_dir(mode, root) / SESSION_FILE
+
+
+def save_session_records(
+    mode: str,
+    records: List[Dict[str, Any]],
+    root: Optional[Path] = None,
+) -> None:
+    """再起動後も残す作業中一覧（ネット仕入など）。空ならファイル削除。"""
+    path = _session_path(mode, root)
+    if not records:
+        path.unlink(missing_ok=True)
+        return
+    payload = {
+        "mode": normalize_work_snapshot_mode(mode),
+        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "item_count": len(records),
+        "records": records,
+    }
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def load_session_records(
+    mode: str,
+    root: Optional[Path] = None,
+) -> List[Dict[str, Any]]:
+    path = _session_path(mode, root)
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    records = data.get("records") or []
+    return records if isinstance(records, list) else []
+
+
+def clear_session_records(mode: str, root: Optional[Path] = None) -> None:
+    _session_path(mode, root).unlink(missing_ok=True)

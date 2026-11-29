@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from services.hit_standby import (
+    apply_web_evidence_to_inventory_row,
     is_purchase_on_local_date,
     load_standby_items,
     mark_imported,
@@ -196,3 +197,106 @@ def test_load_and_mark_imported(tmp_path: Path, monkeypatch) -> None:
     mark_imported("TokTokTokTok1", shared=tmp_path)
     items2 = load_standby_items(shared=tmp_path)
     assert items2[0]["imported"] is True
+
+
+def test_purchase_to_inventory_row_fills_web_evidence(tmp_path: Path, monkeypatch) -> None:
+    snaps = tmp_path / "hit_snapshots"
+    token = "WebEvTok123456"
+    evid = snaps / token / "evidence"
+    evid.mkdir(parents=True)
+    files = []
+    for name in ("01_listing.jpg", "02_listing_desc.jpg", "03_transaction.jpg"):
+        path = evid / name
+        path.write_bytes(b"img")
+        files.append(path)
+    raw = {
+        "token": token,
+        "at": "2026-11-28T09:00:00+09:00",
+        "action": "purchased",
+        "asin": "B0WEBEVTEST1",
+        "url": "https://jp.mercari.com/item/m11223344556",
+        "item_id": "m11223344556",
+        "buy_yen": 2000,
+        "sell_yen": 5000,
+        "evidence_image_paths": [
+            f"{token}/evidence/01_listing.jpg",
+            f"{token}/evidence/02_listing_desc.jpg",
+            f"{token}/evidence/03_transaction.jpg",
+        ],
+        "evidence_seller_name": "出品者A",
+        "evidence_purchase_datetime": "2026-11-27 18:00",
+        "evidence_item_id": "m11223344556",
+        "referral_fee_yen": 500,
+        "fba_fulfillment_yen": 400,
+        "fulfillment_mode": "fba",
+    }
+    monkeypatch.setenv("HIRIO_SHARED_DIR", str(tmp_path))
+    monkeypatch.setenv("HIT_SNAPSHOTS_DIR", str(snaps))
+    monkeypatch.setenv("HIT_PURCHASES_PATH", str(tmp_path / "hit_purchases.jsonl"))
+    item = {
+        "kind": "purchased",
+        "token": token,
+        "at": raw["at"],
+        "action": "purchased",
+        "title": "証憑テスト",
+        "asin": "B0WEBEVTEST1",
+        "url": raw["url"],
+        "buy_yen": 2000,
+        "sell_yen": 5000,
+        "source": "mercari",
+        "raw": raw,
+    }
+    row = purchase_to_inventory_row(item)
+    assert row["ユーザー名"] == "出品者A"
+    assert row["取引ID"] == "m11223344556"
+    # メルカリ購入日時（evidence_purchase_datetime）を仕入れ日に使う
+    assert row["仕入れ日"] == "2026-11-27"
+    img1 = str(row.get("証憑画像1") or "")
+    assert "01_listing" in img1
+    assert Path(img1).is_file()
+
+    # 空欄だけ埋める（既存値は守る）
+    row2 = {
+        "ユーザー名": "手入力",
+        "取引ID": "",
+        "出品URL": raw["url"],
+        "ASIN": "B0WEBEVTEST1",
+        "コメント": f"[token:{token[:12]}]",
+        "証憑画像1": "",
+        "証憑画像2": "",
+        "証憑画像3": "",
+    }
+    applied = apply_web_evidence_to_inventory_row(
+        row2, purchase=raw, only_if_empty=True, copy_to_local_root=False
+    )
+    assert row2["ユーザー名"] == "手入力"
+    assert row2["取引ID"] == "m11223344556"
+    assert "証憑画像1" in applied
+
+
+def test_ledger_fields_prefer_evidence_purchase_datetime() -> None:
+    """仕入れ日は evidence_purchase_datetime のみ（at＝入力日は使わない）。"""
+    import sys
+    from pathlib import Path as _P
+
+    shared = _P(r"C:\HIRIO\shared")
+    if str(shared) not in sys.path:
+        sys.path.insert(0, str(shared))
+    from hit_snapshot import ledger_fields_from_purchase
+
+    fields = ledger_fields_from_purchase(
+        {
+            "at": "2026-11-29T09:55:56+09:00",
+            "evidence_purchase_datetime": "2026-11-26 12:44",
+            "item_id": "m55223125300",
+            "url": "https://jp.mercari.com/item/m55223125300",
+        }
+    )
+    assert fields.get("仕入れ日") == "2026-11-26"
+    fields2 = ledger_fields_from_purchase(
+        {
+            "at": "2026-11-29T09:55:56+09:00",
+            "item_id": "m55223125300",
+        }
+    )
+    assert "仕入れ日" not in fields2

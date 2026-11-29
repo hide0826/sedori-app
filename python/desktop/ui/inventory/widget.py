@@ -172,8 +172,13 @@ class InventoryWidget(
         self._standby_queue_draining = False
         self.setup_ui()
         self._apply_purchase_mode_ui()
-        if self.is_online_mode and not self.dev_mode:
+        # Webスタンバイ取込は「仕入管理」タブ側（dev_mode）だけ。
+        # 旧仕入管理（非dev・非表示）で取り込むと画面に出ず消えたように見える。
+        if self._should_drain_standby_queue():
             self._start_standby_queue_watcher()
+        # ネット仕入: 再起動前の一覧を復元（クリア／出品CSV後の確認まで残す）
+        if self.is_online_mode:
+            QTimer.singleShot(0, self._restore_inventory_session)
 
     @property
     def is_online_mode(self) -> bool:
@@ -825,6 +830,8 @@ class InventoryWidget(
                     s.setValue("inventory/splitter_route_height", sizes[1])
             except Exception as e:
                 print(f"スプリッター状態保存エラー: {e}")
+        if hasattr(self, "_persist_inventory_session"):
+            self._persist_inventory_session()
 
     def open_spot_purchase_dialog(self):
         """スポット仕入用のルート情報入力ダイアログを開き、SPOTルートを自動作成する"""
@@ -925,6 +932,15 @@ class InventoryWidget(
             return shared
         return None
 
+    def _should_drain_standby_queue(self) -> bool:
+        """
+        Webスタンバイの取込担当か。
+
+        画面上の「仕入管理 → ネット仕入」は dev_mode=True。
+        非表示の「旧仕入管理」側で取り込むと一覧に出ない。
+        """
+        return bool(self.is_online_mode and getattr(self, "dev_mode", False))
+
     def drain_standby_send_queue(self, *, quiet: bool = False) -> int:
         """
         スマホ／Web スタンバイから送られたキューをネット仕入一覧へ取り込む。
@@ -932,7 +948,7 @@ class InventoryWidget(
         Returns:
             取り込んだ件数
         """
-        if not self.is_online_mode or self.dev_mode:
+        if not self._should_drain_standby_queue():
             return 0
         if self._standby_queue_draining:
             return 0
@@ -941,21 +957,32 @@ class InventoryWidget(
             shared = self._ensure_shared_on_path()
             if shared is None:
                 return 0
-            from hit_standby_queue import drain_all  # noqa: WPS433
+            from hit_standby_queue import drain_all, enqueue  # noqa: WPS433
 
             rows = drain_all(shared=shared)
             if not rows:
                 return 0
             count = 0
+            failed: list = []
             for entry in rows:
-                inv = entry.get("inventory_row") if isinstance(entry, dict) else None
+                if not isinstance(entry, dict):
+                    continue
+                inv = entry.get("inventory_row")
                 if not isinstance(inv, dict):
+                    failed.append(entry)
                     continue
                 try:
                     self.append_single_purchase_row(inv, notify=False)
                     count += 1
-                except Exception:
-                    continue
+                except Exception as exc:
+                    print(f"[standby-queue] append failed: {exc}")
+                    failed.append(entry)
+            if failed:
+                try:
+                    enqueue(failed, shared=shared)
+                    print(f"[standby-queue] requeued {len(failed)} failed row(s)")
+                except Exception as exc:
+                    print(f"[standby-queue] requeue failed: {exc}")
             if count > 0:
                 text = f"スマホ／Webスタンバイから {count} 件をネット仕入へ取り込みました。"
                 label = getattr(self, "workflow_status_label", None)
@@ -963,21 +990,61 @@ class InventoryWidget(
                     label.setText(text)
                 if not quiet:
                     QMessageBox.information(self, "スタンバイ取込", text)
+            elif failed and not quiet:
+                QMessageBox.warning(
+                    self,
+                    "スタンバイ取込",
+                    "キューの取込に失敗した件があります。ログを確認し、再送してください。",
+                )
             return count
-        except Exception:
+        except Exception as exc:
+            print(f"[standby-queue] drain error: {exc}")
             return 0
         finally:
             self._standby_queue_draining = False
 
+    def _drain_standby_on_visible(self) -> None:
+        """
+        ネット仕入タブを開いた／表示したときにキューを取り込む。
+
+        購入一覧（スタンバイ）から送った分はキューに残るので、
+        HIRIOを後から開いてもここで取り込める。短時間の二重呼び出しはまとめる。
+        """
+        if not self._should_drain_standby_queue():
+            return
+        if getattr(self, "_standby_visible_drain_pending", False):
+            return
+        self._standby_visible_drain_pending = True
+
+        def _run() -> None:
+            self._standby_visible_drain_pending = False
+            # 開いたタイミングなので件数があればダイアログで知らせる
+            self.drain_standby_send_queue(quiet=False)
+
+        QTimer.singleShot(100, _run)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._drain_standby_on_visible()
+
     def _start_standby_queue_watcher(self) -> None:
-        """起動時＋約5秒ごとに共有キューを取り込む。"""
-        # 起動直後に1回
-        QTimer.singleShot(800, lambda: self.drain_standby_send_queue(quiet=False))
+        """起動時＋約5秒ごとに共有キューを取り込む（タブを開いたままのとき用）。"""
+        # 起動直後に1回（他タブにいてもキューがあれば取り込む）
+        QTimer.singleShot(800, lambda: self.drain_standby_send_queue(quiet=True))
         timer = QTimer(self)
         timer.setInterval(5000)
         timer.timeout.connect(lambda: self.drain_standby_send_queue(quiet=True))
         timer.start()
         self._standby_queue_timer = timer
+
+    def drain_evidence_capture_queue(self, *, quiet: bool = False) -> int:
+        """
+        旧: ネット仕入タブで証憑キューを消化していた。
+
+        現在は :8790 常駐ワーカー（evidence_capture_worker）が担当するため、
+        ここでは何もしない（二重撮影・8765ポート競合を避ける）。
+        """
+        return 0
 
     def open_hit_standby_dialog(self) -> None:
         """Discord仕入れ候補のスタンバイ画面を開く（ネット仕入のみ）。"""
@@ -1049,6 +1116,8 @@ class InventoryWidget(
         self.antique_register_btn.setEnabled(True)
 
         self.data_loaded.emit(len(self.inventory_data))
+        if hasattr(self, "_persist_inventory_session"):
+            self._persist_inventory_session()
         if notify:
             QMessageBox.information(self, "単品仕入", "単品仕入データを1件追加しました。")
 

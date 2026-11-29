@@ -6,9 +6,12 @@ from __future__ import annotations
 
 from desktop.services.inventory_work_snapshot import (
     MAX_WORK_SNAPSHOTS,
+    clear_session_records,
     delete_work_snapshot,
     list_work_snapshots,
+    load_session_records,
     load_work_snapshot,
+    save_session_records,
     save_work_snapshot,
 )
 
@@ -41,3 +44,12 @@ def test_keeps_only_latest_limit(tmp_path):
     items = list_work_snapshots("store", root=tmp_path)
     assert len(items) == MAX_WORK_SNAPSHOTS
     assert items[0]["id"] == last_id
+
+
+def test_session_records_roundtrip(tmp_path):
+    save_session_records("online", [{"商品名": "DVD", "ASIN": "B0TEST"}], root=tmp_path)
+    rows = load_session_records("online", root=tmp_path)
+    assert len(rows) == 1
+    assert rows[0]["ASIN"] == "B0TEST"
+    clear_session_records("online", root=tmp_path)
+    assert load_session_records("online", root=tmp_path) == []

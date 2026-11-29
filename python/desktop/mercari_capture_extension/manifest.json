@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "HIRIO メルカリ撮影",
-  "version": "1.0.8",
-  "description": "ログイン済みのChromeで、HIRIOの情報撮影を行います。メルカリSHOPは商品2枚、個人は取引画面まで。JPEG・撮影後最小化。",
+  "version": "1.0.9",
+  "description": "ログイン済みのChromeで、HIRIOの情報撮影を行います。メルカリSHOPは商品2枚、個人は取引画面まで。JPEG・撮影後最小化。取引画面から出品者・購入日時・商品IDも送る。",
   "permissions": ["tabs", "windows", "scripting", "debugger"],
   "host_permissions": [
     "<all_urls>"

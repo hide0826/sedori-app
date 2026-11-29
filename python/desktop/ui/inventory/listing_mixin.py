@@ -1277,6 +1277,24 @@ class InventoryListingMixin:
                     except Exception as e:
                         # ルート判定に失敗しても致命的ではないのでログのみ
                         print(f"出品フラグ更新エラー: {e}")
+
+                    # ネット仕入: 出品CSV後に一覧をクリアするか確認（再起動でも残るため）
+                    if getattr(self, "purchase_mode", "store") == "online":
+                        reply = QMessageBox.question(
+                            self,
+                            "ネット仕入一覧",
+                            "出品CSVを作成しました。\n"
+                            "ネット仕入一覧をクリアしますか？\n\n"
+                            "・はい … 一覧を空にする\n"
+                            "・いいえ … このまま残す（再起動後も残ります）\n"
+                            "  ※あとから「クリア」「オールクリア」でも消せます",
+                            QMessageBox.Yes | QMessageBox.No,
+                            QMessageBox.No,
+                        )
+                        if reply == QMessageBox.Yes:
+                            self.clear_data()
+                        elif hasattr(self, "_persist_inventory_session"):
+                            self._persist_inventory_session()
             else:
                 QMessageBox.warning(self, "出品CSV生成失敗", "出品CSV生成に失敗しました")
                 

@@ -1349,6 +1349,8 @@ class InventoryTableMixin:
 
         self._update_workflow_status("ワークフロー: 未実行", emphasize=False)
         self._set_listing_csv_drag_file("")
+        if hasattr(self, "_clear_inventory_session"):
+            self._clear_inventory_session()
 
     def clear_inventory_data(self):
         """仕入データ一覧のみをクリア"""
@@ -1380,6 +1382,8 @@ class InventoryTableMixin:
             # 表示のクリア
             self.data_count_label.setText("データ件数: 0")
             self.stats_label.setText("統計: なし")
+            if hasattr(self, "_clear_inventory_session"):
+                self._clear_inventory_session()
 
     def delete_selected_inventory_rows(self):
         """選択された仕入データの行を削除"""
@@ -1433,6 +1437,8 @@ class InventoryTableMixin:
                     self.data_clear_btn.setEnabled(False)
                 if hasattr(self, 'data_delete_row_btn'):
                     self.data_delete_row_btn.setEnabled(False)
+            if hasattr(self, "_persist_inventory_session"):
+                self._persist_inventory_session()
 
     def get_table_data(self) -> pd.DataFrame:
         """テーブルから現在のデータを取得してDataFrameに変換"""

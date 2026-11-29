@@ -348,10 +348,21 @@ class MainWindow(QMainWindow):
             pass
 
     def _on_main_tab_current_changed(self, index: int) -> None:
-        """データベース管理タブを初めて開いたときに商品DBの遅延読み込みを開始する。"""
+        """タブ切替時の遅延読込・ネット仕入キュー取込。"""
         try:
             if index < 0:
                 return
+            # 仕入管理 → ネット仕入が前面ならキューを取り込む
+            inv_tabs = getattr(self, "_inventory_tabs_dev", None)
+            online = getattr(self, "inventory_widget_dev_online", None)
+            if (
+                inv_tabs is not None
+                and online is not None
+                and self.tab_widget.widget(index) is inv_tabs
+                and inv_tabs.currentWidget() is online
+                and hasattr(online, "_drain_standby_on_visible")
+            ):
+                online._drain_standby_on_visible()
             db_tabs = getattr(self, "_db_management_tabs", None)
             if db_tabs is None or self.tab_widget.widget(index) is not db_tabs:
                 return
@@ -362,6 +373,20 @@ class MainWindow(QMainWindow):
                 self._on_db_management_subtab_changed(db_tabs.currentIndex())
             except Exception:
                 pass
+        except Exception:
+            pass
+
+    def _on_inventory_dev_subtab_changed(self, index: int) -> None:
+        """仕入管理のサブタブでネット仕入を開いたらスタンバイキューを取り込む。"""
+        try:
+            inv_tabs = getattr(self, "_inventory_tabs_dev", None)
+            online = getattr(self, "inventory_widget_dev_online", None)
+            if inv_tabs is None or online is None or index < 0:
+                return
+            if inv_tabs.widget(index) is not online:
+                return
+            if hasattr(online, "_drain_standby_on_visible"):
+                online._drain_standby_on_visible()
         except Exception:
             pass
 
@@ -534,6 +559,9 @@ class MainWindow(QMainWindow):
             inventory_tabs_dev.addTab(self.inventory_widget_dev, "仕入データ")
             inventory_tabs_dev.addTab(self.inventory_widget_dev_online, "ネット仕入")
             inventory_tabs_dev.addTab(self.condition_template_widget_dev, "コンディション説明")
+            self._inventory_tabs_dev = inventory_tabs_dev
+            # ネット仕入を開いたタイミングでもスタンバイキューを取り込む
+            inventory_tabs_dev.currentChanged.connect(self._on_inventory_dev_subtab_changed)
             self.tab_widget.addTab(inventory_tabs_dev, "仕入管理")
             return False
 

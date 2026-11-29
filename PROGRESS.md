@@ -8,6 +8,14 @@
 
 ## いまの状態
 
+**2026-11-29（スタンバイキュー取込）:** Web送信は従来どおりキューへ。ネット仕入タブを開いた／表示したときに自動取込（`showEvent`／サブタブ切替／仕入管理タブ表示）。開いたままのときは従来どおり約5秒ごと。関連: `widget._drain_standby_on_visible`／`main_window._on_inventory_dev_subtab_changed`。**反映は HIRIO 再起動**（案内文は :8790）。  
+**2026-11-29（行編集OK高速化）:** OK押下時、証憑スロット未変更なら自動OCR・ローカル再保存・GCSをスキップ。証憑を変えた場合も取引ID／ユーザー名が入っていればOCRしない。既存証憑URLがあればGCS再アップロードしない。行オープン時のWeb証憑取込もOCRしない。関連: `row_edit_dialog._commit_evidence_panel`／`hit_standby.apply_web_evidence_to_inventory_row(enrich_ocr=)`。**反映は HIRIO 再起動**。  
+**2026-11-29（ネット仕入一覧の保持）:** 再起動してもネット仕入一覧を残す。出品CSV作成後にクリアするか確認。クリア／オールクリアで消える。関連: `inventory_work_snapshot.save_session_records`。**反映は HIRIO 再起動**。  
+**2026-11-29（仕入れ日＝メルカリ購入日時）:** スタンバイ→ネット仕入へ送るとき、`evidence_purchase_datetime`（無ければ取引画面OCR）を仕入れ日にする。台帳の `at`（入力日）は使わない。**反映は HIRIO 再起動**。  
+**2026-11-29（Web証憑3枚＋古物メタ取込）:** スタンバイ送信時と行の編集オープン時（空欄のみ）に Web 証憑をネット仕入行へ載せる。拡張は出品者・購入日時・商品IDも送る。関連: `hit_standby.apply_web_evidence_to_inventory_row`／`row_edit_dialog._fill_web_evidence_if_empty`／拡張 1.0.9。**反映は HIRIO 再起動**（撮影メタは :8790＋エージェント＋拡張）。  
+**2026-11-29（Webスタンバイ取込先の修正）:** Web送信キューが非表示の「旧仕入管理」ネット仕入へ入っていた。取込は画面の「仕入管理」(dev_mode) 側だけにする。関連: `widget._should_drain_standby_queue`。**反映は HIRIO 再起動**。  
+**2026-11-29（スタンバイ送済の再送）:** デスクトップスタンバイで送済でもチェック→再送可。関連: `standby_dialog.py`／`hit_standby.unmark_imported`／`widget.drain_standby_send_queue`。**反映は HIRIO 再起動**。  
+**2026-11-29（証憑キューは:8790担当）:** 購入一覧の証憑撮影は状況画面ワーカーへ移管。ネット仕入側の drain は無効化（二重起動防止）。情報撮影ボタン自体は従来どおり。**反映は :8790 再起動**（HIRIO再起動は任意）。  
 **2026-11-28（情報撮影 SHOP=2／CSV関所）:** メルカリSHOPは商品ページ2枚のみ（拡張 **1.0.8** `skip_transaction`）。個人は従来3枚。撮影成功で購入台帳へ証憑OK同期。出品CSVは未登録の対応購入が検品／証憑不足なら**その行だけ除外**。`normalize_mercari_item_url` が shops URL対応。関連: `mercari_capture_mixin.py`／`mercari_evidence_capture.py`／`listing_mixin.py`／拡張 `background.js`。**反映は HIRIO 再起動**＋ chrome://extensions で拡張再読み込み。  
 **2026-11-26（スタンバイ AI判定 ON/OFF）:** 左上に「AI判定ON」チェック。OFFで Keepa／Gemini の自動・手動判定を停止（状態「AIオフ」）。設定は shared 側。**反映は HIRIO 再起動**。  
 **2026-11-26（スタンバイ TP0〜TP3・失敗・再判定）:** 右ペインに TP0〜TP3。失敗は一覧「失敗」＋理由。再度判定ボタン（`--token`）。送信時に TP1〜3 も仕入行へ。`purchase_to_inventory_row` が tp1〜3 引数対応。試験 `test_hit_standby.py` 等 OK。**反映は HIRIO 再起動**（AI消化は watcher 側）。  
