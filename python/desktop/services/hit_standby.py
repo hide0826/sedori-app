@@ -506,6 +506,13 @@ def purchase_to_inventory_row(
     token = str(item.get("token") or "")
     if token:
         comment += f"[token:{token[:12]}]"
+    temp_sku = str(
+        item.get("product_temp_sku")
+        or (raw.get("product_temp_sku") if isinstance(raw, dict) else "")
+        or ""
+    ).strip()
+    if temp_sku:
+        comment += f"[tmp_sku:{temp_sku}]"
     if tp0_val:
         comment += f"[TP0:{tp0_val}]"
     if ladder_on:

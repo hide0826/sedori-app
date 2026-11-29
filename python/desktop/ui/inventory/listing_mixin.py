@@ -620,11 +620,20 @@ class InventoryListingMixin:
                 
                 # 統計情報の更新
                 self.update_stats()
+
+                # スタンバイ等で撮った中古写真を、本SKU付きで日付箱へ同期
+                photo_note = ""
+                try:
+                    photo_note = self._sync_product_photos_after_sku()
+                except Exception as sync_exc:  # noqa: BLE001
+                    print(f"[product-photos] sync after SKU failed: {sync_exc}")
                 
                 generated_count = result['generated_count']
                 success_msg = f"SKU生成が完了しました\n生成数: {generated_count}件"
                 if unique_warnings:
                     success_msg += f"\n（店舗未登録: {len(unique_warnings)}件）"
+                if photo_note:
+                    success_msg += f"\n{photo_note}"
                 
                 QMessageBox.information(
                     self, 
@@ -643,6 +652,39 @@ class InventoryListingMixin:
                 
         except Exception as e:
             QMessageBox.critical(self, "エラー", f"SKU生成中にエラーが発生しました:\n{str(e)}")
+
+    def _sync_product_photos_after_sku(self) -> str:
+        """本SKUが付いた行の中古写真をネット仕入箱へ同期する。"""
+        if not getattr(self, "is_online_mode", False):
+            return ""
+        data = getattr(self, "inventory_data", None)
+        if data is None:
+            return ""
+        try:
+            rows = data.to_dict("records")
+        except Exception:
+            return ""
+        base = None
+        resolve = getattr(self, "_resolve_online_purchase_root", None)
+        if callable(resolve):
+            try:
+                text = resolve()
+                if text:
+                    from pathlib import Path as _Path
+
+                    base = _Path(text)
+            except Exception:
+                base = None
+        try:
+            from services.hit_amasearch_match import sync_inventory_rows_product_photos
+        except ImportError:
+            from desktop.services.hit_amasearch_match import (  # type: ignore
+                sync_inventory_rows_product_photos,
+            )
+        rows_n, files_n = sync_inventory_rows_product_photos(rows, base_dir=base)
+        if files_n <= 0:
+            return ""
+        return f"中古写真を箱へ同期: {rows_n}件（{files_n}枚）"
 
     def update_table_with_sku(self, sku_results):
         """SKU生成結果をテーブルに反映"""

@@ -269,22 +269,36 @@ def _copy_selected_images(
     asin: str,
     jan: str = "",
     sku: str = "",
+    force: bool = False,
 ) -> int:
-    """採用画像を箱の商品画像へ保存。保存枚数を返す。"""
+    """
+    採用画像を箱の商品画像へ保存。保存枚数を返す。
+
+    force=True のとき（SKU生成後の同期など）は「画像を使用する」OFFでも
+    台帳の image_paths があればコピーする（スタンバイ中古撮影用）。
+    """
     _ensure_shared_on_path()
     from hit_studio import enrich_purchase_with_studio
-    from hit_snapshot import snapshots_dir
+    from hit_snapshot import product_temp_sku_of, snapshots_dir
 
     enriched = enrich_purchase_with_studio(purchase)
-    if not enriched.get("use_images"):
+    if not enriched.get("use_images") and not force:
         return 0
     rels = list(enriched.get("effective_image_paths") or [])
+    if not rels and force:
+        rels = [
+            str(p).replace("\\", "/").strip().lstrip("/")
+            for p in (purchase.get("image_paths") or [])
+            if str(p or "").strip()
+        ]
     if not rels:
         return 0
 
     _ensure_route_web_importable()
     from route_web.product_images import (
         append_route_product_file,
+        is_tmp_sku,
+        remap_product_files_sku,
         save_product_upload,
     )
     from route_web.registry import route_json_path
@@ -294,12 +308,16 @@ def _copy_selected_images(
     route_date, route_code = _route_meta(box)
     saved = 0
     sku_for_file = str(sku or "").strip()
+    temp_sku = product_temp_sku_of(purchase)
     if not sku_for_file or sku_for_file == "未実装":
-        # CSVにSKUが無いときも仮SKUでファイル名に刻む（同一商品の複数枚は同じ仮SKU）
-        ymd = "".join(ch for ch in str(route_date or "") if ch.isdigit())[:8] or "00000000"
-        asin_tail = "".join(ch for ch in str(asin or "X").upper() if ch.isalnum())[-4:] or "X"
-        token_tail = "".join(ch for ch in str(token or "X").upper() if ch.isalnum())[-4:] or "X"
-        sku_for_file = f"TMP-{ymd}-{asin_tail}-{token_tail}"
+        # 台帳の仮SKUがあればそれを使う（箱未定で撮影した紐付けキー）
+        if temp_sku:
+            sku_for_file = temp_sku
+        else:
+            ymd = "".join(ch for ch in str(route_date or "") if ch.isdigit())[:8] or "00000000"
+            asin_tail = "".join(ch for ch in str(asin or "X").upper() if ch.isalnum())[-4:] or "X"
+            token_tail = "".join(ch for ch in str(token or "X").upper() if ch.isalnum())[-4:] or "X"
+            sku_for_file = f"TMP-{ymd}-{asin_tail}-{token_tail}"
 
     try:
         route_path = route_json_path(box)
@@ -315,41 +333,68 @@ def _copy_selected_images(
         except (OSError, json.JSONDecodeError):
             doc = {}
 
-    for rel in rels:
-        text = str(rel or "").replace("\\", "/").strip().lstrip("/")
-        if not text:
-            continue
-        src = snap_root / text
-        if not src.is_file():
-            alt = snap_root / Path(text).name
-            if alt.is_file():
-                src = alt
-            else:
-                logger.warning("採用画像が無い: token=%s path=%s", token, text)
-                continue
+    # 本SKUがあるとき、箱内の仮SKUファイルを先に付け替え（二重コピー防止）
+    real_sku = str(sku or "").strip()
+    remapped = 0
+    if (
+        temp_sku
+        and real_sku
+        and real_sku != "未実装"
+        and temp_sku != real_sku
+        and is_tmp_sku(temp_sku)
+        and not is_tmp_sku(real_sku)
+    ):
         try:
-            raw_bytes = src.read_bytes()
-            filename = save_product_upload(
-                box,
-                route_date,
-                route_code,
-                raw_bytes,
-                original_name=src.name,
-                sku=sku_for_file,
-            )
-            doc = append_route_product_file(
-                doc,
-                filename,
-                jan=jan,
-                asin=asin,
-                sku=sku_for_file,
-            )
-            saved += 1
+            doc, remapped = remap_product_files_sku(box, doc, temp_sku, real_sku)
+            if remapped:
+                logger.info(
+                    "仮SKU→本SKU付け替え: %s → %s (%d)",
+                    temp_sku,
+                    real_sku,
+                    remapped,
+                )
+                sku_for_file = real_sku
         except Exception as exc:  # noqa: BLE001
-            logger.exception("画像保存失敗 token=%s: %s", token, exc)
-            continue
+            logger.warning("仮SKU付け替え失敗: %s", exc)
 
-    if saved and doc:
+    # 付け替えで箱に載った分があれば、スナップからの再コピーはしない
+    if remapped <= 0:
+        for rel in rels:
+            text = str(rel or "").replace("\\", "/").strip().lstrip("/")
+            if not text:
+                continue
+            src = snap_root / text
+            if not src.is_file():
+                alt = snap_root / Path(text).name
+                if alt.is_file():
+                    src = alt
+                else:
+                    logger.warning("採用画像が無い: token=%s path=%s", token, text)
+                    continue
+            try:
+                raw_bytes = src.read_bytes()
+                filename = save_product_upload(
+                    box,
+                    route_date,
+                    route_code,
+                    raw_bytes,
+                    original_name=src.name,
+                    sku=sku_for_file,
+                )
+                doc = append_route_product_file(
+                    doc,
+                    filename,
+                    jan=jan,
+                    asin=asin,
+                    sku=sku_for_file,
+                )
+                saved += 1
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("画像保存失敗 token=%s: %s", token, exc)
+                continue
+
+    total = saved + remapped
+    if total and doc:
         try:
             doc = stamp_updated(doc)
             route_path.parent.mkdir(parents=True, exist_ok=True)
@@ -359,7 +404,104 @@ def _copy_selected_images(
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("route.json 更新失敗: %s", exc)
-    return saved
+    return total
+
+
+def sync_purchase_product_photos_to_box(
+    *,
+    purchase: Dict[str, Any],
+    box: Path,
+    asin: str = "",
+    jan: str = "",
+    sku: str = "",
+) -> int:
+    """
+    スタンバイ／購入一覧で撮った中古写真をネット仕入箱へ同期する。
+
+    本SKUがあればその名で保存（仮SKUから付け替え）。箱が無いときは呼ぶ側で箱を作る。
+    """
+    if not isinstance(purchase, dict) or box is None:
+        return 0
+    token = str(purchase.get("token") or "").strip()
+    if not token:
+        return 0
+    asin_txt = str(asin or purchase.get("asin") or "").strip().upper()
+    return _copy_selected_images(
+        token=token,
+        purchase=purchase,
+        box=Path(box),
+        asin=asin_txt,
+        jan=str(jan or "").strip(),
+        sku=str(sku or "").strip(),
+        force=True,
+    )
+
+
+def sync_inventory_rows_product_photos(
+    rows: Sequence[Dict[str, Any]],
+    *,
+    base_dir: Optional[Path] = None,
+) -> Tuple[int, int]:
+    """
+    ネット仕入行（SKU付き）から購入台帳の中古写真を日付箱へ同期する。
+
+    Returns:
+        (同期した行数, 保存したファイル枚数)
+    """
+    _ensure_shared_on_path()
+    from hit_snapshot import find_purchase_for_inventory_row
+
+    try:
+        from services.online_box import (
+            resolve_default_online_root,
+            resolve_or_create_online_box_for_ymd,
+        )
+    except ImportError:
+        from desktop.services.online_box import (  # type: ignore
+            resolve_default_online_root,
+            resolve_or_create_online_box_for_ymd,
+        )
+
+    root = Path(base_dir) if base_dir else resolve_default_online_root()
+    if root is None:
+        return 0, 0
+
+    rows_ok = 0
+    files_ok = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        sku = str(row.get("SKU") or row.get("sku") or "").strip()
+        if not sku or sku == "未実装":
+            continue
+        purchase = find_purchase_for_inventory_row(row)
+        if purchase is None:
+            continue
+        paths = purchase.get("image_paths") or []
+        if not paths:
+            continue
+        ymd = "".join(ch for ch in str(row.get("仕入れ日") or "") if ch.isdigit())[:8]
+        if len(ymd) != 8:
+            ymd = datetime.now().strftime("%Y%m%d")
+        try:
+            created = resolve_or_create_online_box_for_ymd(
+                root, ymd, label="フリマ", register_web=False
+            )
+            box = Path(created.box_dir)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("箱の解決に失敗 ymd=%s: %s", ymd, exc)
+            continue
+        n = sync_purchase_product_photos_to_box(
+            purchase=purchase,
+            box=box,
+            asin=str(row.get("ASIN") or ""),
+            jan=str(row.get("JAN") or ""),
+            sku=sku,
+        )
+        if n > 0:
+            rows_ok += 1
+            files_ok += n
+    return rows_ok, files_ok
 
 
 def apply_hit_purchase_match(
