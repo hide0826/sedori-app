@@ -56,6 +56,8 @@
 
 **2026-11-15（仕入CSV→撮影候補自動）:** `仕入CSV` のアマサーチ仕入れ済み／StockList、または箱直下の出品CSVを検知し、`photo_candidates.json` を自動生成。**複数CSVは合算**（同一ASIN等は本SKU優先で1件に）。HIRIOのDB保存前でもスマホ撮影可。SKU空は `TMP-YYYYMMDD-NNN` 仮付け。画像名は（2026-11-16以降）SKU付き優先。一覧／箱オープン時に同期。関連: `online_box.py` / `online_sync.py` / `route_purchases.py`。**反映はルートWeb再起動**。  
 
+**2026-12-01（撮影リスト・メルカリ1枚目サムネ）:** JANなし／候補一覧の `image_url` を **メルカリ出品の1枚目優先**に変更。`shared/listing_thumb_enrich.py` が hit_purchases＋`hit_snapshots` を突合（SKU→ASIN+仕入額/日付）。ルートWebは `/hit-media` を配信。無いときだけ従来の Amazon メイン画像。サムネ 72px。関連: `route_web/app.py` / `route_photos.html`。unittest `shared/test_listing_thumb_enrich.py` 4件 OK。**フリマ20261130** で 13/13 付与・画像 HTTP 200 確認。**反映はルートWeb再起動済**＋スマホ再読み込み。  
+
 **2026-11-15（撮影リスト・Amazonメイン画像）:** `/api/route/.../purchases` と JAN読取候補に `image_url` を付与（`shared/asin_image_cache.py`・ディスクキャッシュ）。`route_photos.html` でタイトル横にサムネ表示。初回は ASIN 単位で SP-API `get_catalog_item(images)`、以降はキャッシュ。**反映はルートWeb再起動**＋スマホ再読み込み。unittest `shared/test_asin_image_cache.py` 3件 OK。  
 
 **2026-11-13（ネット仕入・撮影候補の Cond.）:** 長いコンディション説明（conditionNote）を出さず、短い Cond.（中古(良い) 等）だけ表示。11／13箱を再生成済み。関連: `online_box.py` / `route_purchases.py`。スマホは箱を開き直し。  

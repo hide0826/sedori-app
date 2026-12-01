@@ -87,6 +87,18 @@ app = FastAPI(title="HIRIO Route Web", version="0.3.0")
 _prepare_guard = threading.Lock()
 _prepare_running: set[str] = set()
 
+# メルカリ出品スナップショット（撮影リストのサムネ用）
+_HIT_SNAPSHOTS = _HIRIO_ROOT / "shared" / "hit_snapshots"
+try:
+    _HIT_SNAPSHOTS.mkdir(parents=True, exist_ok=True)
+    app.mount(
+        "/hit-media",
+        StaticFiles(directory=str(_HIT_SNAPSHOTS)),
+        name="hit-media",
+    )
+except OSError as _hit_media_exc:  # noqa: BLE001
+    _log.warning("hit-media mount skipped: %s", _hit_media_exc)
+
 
 class InboxMoveBody(BaseModel):
     filename: str
@@ -786,17 +798,30 @@ def _ensure_shared_on_path() -> Path:
 
 
 def _enrich_purchase_images(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """ASIN がある行に SP-API メイン画像 URL を付ける（キャッシュ優先）。"""
+    """
+    撮影リスト用のサムネを付ける。
+
+    1. メルカリ出品の1枚目（hit_snapshots / CDN）
+    2. 無ければ Amazon SP-API メイン画像（キャッシュ優先）
+    """
     if not rows:
         return rows
+    enriched = rows
+    try:
+        _ensure_shared_on_path()
+        from listing_thumb_enrich import enrich_rows_with_listing_thumbs
+
+        enriched = enrich_rows_with_listing_thumbs(enriched)
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("メルカリサムネ付与に失敗: %s", exc)
     try:
         _ensure_shared_on_path()
         from asin_image_cache import enrich_rows_with_main_images
 
-        return enrich_rows_with_main_images(rows, max_fetch=40)
+        return enrich_rows_with_main_images(enriched, max_fetch=40)
     except Exception as exc:  # noqa: BLE001
-        _log.warning("購入一覧の画像付与に失敗: %s", exc)
-        return rows
+        _log.warning("Amazon 画像付与に失敗: %s", exc)
+        return enriched
 
 
 def _enrich_nearby_images(groups: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
