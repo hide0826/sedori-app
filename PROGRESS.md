@@ -2,12 +2,18 @@
 
 本体デスクトップ（PySide6）＋事務PWA の詳細。HIRIO 全体の地図は [`C:\HIRIO\PROGRESS.md`](../../PROGRESS.md)。
 
-更新日: 2026-12-02（ネット仕入商品撮影に管理ID QR）
+更新日: 2026-12-02（商品撮影・カメラ再起動＋購入画像は撮影済み）
 
 ---
 
 ## いまの状態
 
+**2026-12-02（商品撮影・カメラ止め＋購入画像は撮影済み）:**  
+- **カメラ固まり対策:** `route_photos.html` に `stopCamera()`。「撮影終了」成功／「画像不要」で選択解除／QR読取オープン／`pagehide` で本番カメラを停止。次の商品選択で `ensureLiveCamera()` が新規 `getUserMedia`。  
+- **購入画像＝撮影済み:** `list_use_images_products` が購入台帳の `image_selection.json`（`use_images`）と撮影候補を SKU優先で突合。`GET .../products/done` に載せ、未撮影リストから除外。撮影済み画面はバッジ「購入画像」。戻すには購入一覧でチェックOFF。  
+- 関連: `route_web/static/route_photos.html`／`route_photos_done.html`／`route_purchases.py`／`app.py`。  
+- 手元確認: `フリマ20261130` で use_images ON の SHARP 電子辞書が done 1件。同ASIN別SKUの誤除外はなし。  
+- **反映は :8792 再起動**＋スマホ F5。  
 **2026-12-02（ネット仕入商品撮影・管理ID QR）:** `route_photos.html` に「QRで撮る／QRで別商品へ」。`GET /api/management-id/{id}` で台帳突合→候補の SKU/ASIN で商品選択。vendor `html5-qrcode`。**:8792 再起動済** → スマホでネット仕入箱の商品撮影を F5。  
 **2026-12-01（二重起動対策・スタンバイ取込保護）:**  
 - **単一起動:** `utils/single_instance.py`＋`main.py`。2つ目は既存ウィンドウへ raise して終了（「すでに起動しています」）。  

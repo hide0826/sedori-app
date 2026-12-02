@@ -45,6 +45,7 @@ from route_web.quick_photos import list_recent as list_quick_photos, save_quick_
 from route_web.prepare import load_prep_status, prepare_route_folder
 from route_web.route_purchases import (
     list_route_purchases,
+    list_use_images_products,
     lookup_photo_jan,
     lookup_photo_model,
     nearby_route_products,
@@ -622,7 +623,17 @@ def get_done_products(web_id: str) -> JSONResponse:
     done = []
     seen = set()
 
-    def _append_done(sku: str, jan: str, asin: str, files: list, no_image: bool) -> None:
+    def _append_done(
+        sku: str,
+        jan: str,
+        asin: str,
+        files: list,
+        no_image: bool,
+        *,
+        use_purchase_images: bool = False,
+        product_name: str = "",
+        condition: str = "",
+    ) -> None:
         key = ""
         if sku:
             key = "sku:" + sku
@@ -641,8 +652,9 @@ def get_done_products(web_id: str) -> JSONResponse:
                 "asin": asin or row.get("asin") or "",
                 "files": files,
                 "no_image": no_image,
-                "product_name": row.get("product_name") or "",
-                "condition": row.get("condition") or "",
+                "use_purchase_images": use_purchase_images,
+                "product_name": product_name or row.get("product_name") or "",
+                "condition": condition or row.get("condition") or "",
                 "route_name": str(doc.get("route_name") or ""),
                 "route_date": str(doc.get("route_date") or ""),
             }
@@ -677,6 +689,22 @@ def get_done_products(web_id: str) -> JSONResponse:
             item.get("asin") or "",
             [],
             True,
+        )
+    try:
+        use_image_rows = list_use_images_products(doc)
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("use_images 撮影済み判定に失敗: %s", exc)
+        use_image_rows = []
+    for item in use_image_rows:
+        _append_done(
+            item.get("sku") or "",
+            item.get("jan") or "",
+            item.get("asin") or "",
+            [],
+            False,
+            use_purchase_images=True,
+            product_name=str(item.get("product_name") or ""),
+            condition=str(item.get("condition") or ""),
         )
     return JSONResponse({"done": done})
 

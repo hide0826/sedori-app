@@ -322,6 +322,19 @@
       ensureLiveCamera();
     }
 
+    function stopCamera() {
+      if (camStream) {
+        try {
+          camStream.getTracks().forEach((track) => track.stop());
+        } catch (_e) {}
+        camStream = null;
+      }
+      const video = document.getElementById("liveVideo");
+      if (video) video.srcObject = null;
+      const live = document.getElementById("liveBox");
+      if (live) live.style.display = "none";
+    }
+
     async function ensureLiveCamera() {
       const live = document.getElementById("liveBox");
       const fallback = document.getElementById("takePhotoBtn");
@@ -473,6 +486,7 @@
         selected = null;
         shotCount = 0;
         document.getElementById("shotList").innerHTML = "";
+        stopCamera();
         showSelected();
       }
       renderProducts();
@@ -794,6 +808,7 @@
       selected = null;
       shotCount = 0;
       document.getElementById("shotList").innerHTML = "";
+      stopCamera();
       showSelected();
       renderProducts();
       renderCandidates();
@@ -938,6 +953,7 @@
     }
 
     async function openMgmtQr() {
+      stopCamera();
       const root = document.getElementById("mgmtQrOverlay");
       const reader = document.getElementById("mgmtQrReader");
       reader.innerHTML = "";
@@ -979,11 +995,14 @@
         handleMgmtQrValue(ev.target.value);
       }
     });
-    window.addEventListener("pagehide", () => { closeMgmtQr(); });
+    window.addEventListener("pagehide", () => {
+      stopCamera();
+      closeMgmtQr();
+    });
 
     const camHint = document.getElementById("camHint");
     if (window.isSecureContext) {
-      camHint.textContent = "商品を選ぶとカメラが開きます。スマホは縦のままで、保存される写真は横長です。QRで箱の管理IDからも選べます。";
+      camHint.textContent = "商品を選ぶとカメラが開きます。撮影終了でカメラは止まり、次の商品を選ぶとまた開きます。スマホは縦のままで、保存される写真は横長です。QRで箱の管理IDからも選べます。";
     } else {
       camHint.textContent = "いまのアドレスは http なので、1枚撮るとカメラが閉じます。続けて撮るには https のアドレスで開いてください。";
     }

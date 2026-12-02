@@ -16,6 +16,7 @@
     .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:12px; margin-bottom:12px; }
     button { display:block; width:100%; text-align:left; background:#243044; color:#fff; border:0; border-radius:8px; padding:10px 12px; font-size:1rem; white-space:pre-line; line-height:1.35; }
     .badge { display:inline-block; margin-right:8px; padding:2px 8px; border-radius:999px; background:#6b4f1d; color:#ffe08a; font-size:.8rem; vertical-align:middle; }
+    .badge.use-images { background:#1d3b6b; color:#9ecbff; }
     .hint { color:var(--muted); font-size:.85rem; }
     #status.ok { color:#3fb950; }
     #status.err { color:#ff7b72; }
@@ -28,7 +29,7 @@
   <h1 id="title">撮影済み</h1>
   <div class="sub" id="subtitle"></div>
   <div class="card">
-    <p class="hint">写真がある商品をタップすると「再撮影しますか？」と聞きます。画像不要の商品をタップすると、撮影リストに戻せます。</p>
+    <p class="hint">写真がある商品をタップすると「再撮影しますか？」と聞きます。画像不要の商品をタップすると、撮影リストに戻せます。購入一覧で「画像を使用する」にした商品は、そこでチェックを外すと撮影リストに戻ります。</p>
     <ul id="doneList"></ul>
   </div>
   <div id="status"></div>
@@ -81,6 +82,11 @@
     }
 
     async function reopen(row) {
+      const purchaseImagesOnly = !!row.use_purchase_images && !(row.files || []).length && !row.no_image;
+      if (purchaseImagesOnly) {
+        setStatus("購入一覧で「画像を使用する」のチェックを外すと、撮影リストに戻ります", "err");
+        return;
+      }
       const ok = await askReshoot(row);
       if (!ok) return;
       const res = await fetch(
@@ -132,6 +138,11 @@
           const badge = document.createElement("span");
           badge.className = "badge";
           badge.textContent = "画像不要";
+          btn.appendChild(badge);
+        } else if (row.use_purchase_images && !(row.files || []).length) {
+          const badge = document.createElement("span");
+          badge.className = "badge use-images";
+          badge.textContent = "購入画像";
           btn.appendChild(badge);
         }
         btn.appendChild(document.createTextNode(label(row)));

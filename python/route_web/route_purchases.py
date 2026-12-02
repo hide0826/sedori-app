@@ -6,7 +6,9 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import sys
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from route_web.desktop_bridge import ensure_desktop_importable
@@ -829,3 +831,112 @@ def lookup_photo_model(
         "nearby_routes": [],
         "message": f"商品名に「{model_s}」を含む候補はありません",
     }
+
+
+def _ensure_shared_importable() -> Path:
+    """C:\\HIRIO\\shared を import 可能にする。"""
+    shared = Path(__file__).resolve().parents[4] / "shared"
+    path = str(shared)
+    if path not in sys.path:
+        sys.path.insert(0, path)
+    return shared
+
+
+def list_use_images_products(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """
+    撮影候補のうち、購入一覧で「画像を使用する」ON の商品。
+
+    ルートWebの撮影リストから外し、撮影済みへ置くために使う。
+    """
+    candidates = list_route_purchases(doc)
+    if not candidates:
+        return []
+    try:
+        _ensure_shared_importable()
+        from hit_snapshot import list_purchases
+        from hit_studio import load_image_selection
+        from listing_thumb_enrich import _build_indexes, find_purchase_for_photo_row
+    except Exception:
+        return []
+
+    try:
+        purchases = list_purchases(limit=0)
+    except Exception:
+        return []
+    if not purchases:
+        return []
+
+    use_tokens: Set[str] = set()
+    for purchase in purchases:
+        token = str(purchase.get("token") or "").strip()
+        if not token:
+            continue
+        try:
+            if bool(load_image_selection(token).get("use_images")):
+                use_tokens.add(token)
+        except Exception:
+            continue
+    if not use_tokens:
+        return []
+
+    by_sku, by_asin = _build_indexes(purchases)
+    out: List[Dict[str, Any]] = []
+    seen: Set[str] = set()
+    used_tokens: Set[str] = set()
+    for row in candidates:
+        if not isinstance(row, dict):
+            continue
+        try:
+            purchase = find_purchase_for_photo_row(
+                row,
+                by_sku=by_sku,
+                by_asin=by_asin,
+                used_tokens=used_tokens,
+            )
+        except Exception:
+            purchase = None
+        if not purchase:
+            continue
+        token = str(purchase.get("token") or "").strip()
+        if token not in use_tokens:
+            continue
+        # ASINだけ一致してSKUが違う別商品を誤って除外しない
+        cand_sku = str(row.get("sku") or "").strip()
+        if cand_sku and cand_sku != "未実装":
+            purchase_skus = {
+                str(purchase.get("amazon_registered_sku") or "").strip(),
+                str(purchase.get("product_temp_sku") or "").strip(),
+                str(purchase.get("sku") or "").strip(),
+                str(purchase.get("SKU") or "").strip(),
+            }
+            purchase_skus.discard("")
+            purchase_skus.discard("未実装")
+            if purchase_skus and cand_sku not in purchase_skus:
+                continue
+        if token:
+            used_tokens.add(token)
+        sku = cand_sku if cand_sku != "未実装" else ""
+        jan = _jan_key(row.get("jan"))
+        asin = _asin_key(row.get("asin"))
+        if sku:
+            key = "sku:" + sku
+        elif jan:
+            key = "jan:" + jan
+        elif asin:
+            key = "asin:" + asin
+        else:
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(
+            {
+                "sku": sku,
+                "jan": jan,
+                "asin": asin,
+                "product_name": str(row.get("product_name") or "").strip(),
+                "condition": str(row.get("condition") or "").strip(),
+                "use_purchase_images": True,
+            }
+        )
+    return out
