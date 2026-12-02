@@ -1437,7 +1437,10 @@ class InventoryTableMixin:
                     self.data_clear_btn.setEnabled(False)
                 if hasattr(self, 'data_delete_row_btn'):
                     self.data_delete_row_btn.setEnabled(False)
-            if hasattr(self, "_persist_inventory_session"):
+                # 全削除は明示クリア扱い（空 session 保護と矛盾しないようファイルも消す）
+                if hasattr(self, "_clear_inventory_session"):
+                    self._clear_inventory_session()
+            elif hasattr(self, "_persist_inventory_session"):
                 self._persist_inventory_session()
 
     def get_table_data(self) -> pd.DataFrame:

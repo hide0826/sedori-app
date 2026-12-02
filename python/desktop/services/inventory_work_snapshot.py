@@ -123,11 +123,20 @@ def save_session_records(
     mode: str,
     records: List[Dict[str, Any]],
     root: Optional[Path] = None,
+    *,
+    allow_empty: bool = False,
 ) -> None:
-    """再起動後も残す作業中一覧（ネット仕入など）。空ならファイル削除。"""
+    """
+    再起動後も残す作業中一覧（ネット仕入など）。
+
+    空の保存は、明示クリア（allow_empty=True）のときだけファイル削除する。
+    二重起動の空ウィンドウや旧タブの save_settings で一覧が消えるのを防ぐ。
+    """
     path = _session_path(mode, root)
     if not records:
-        path.unlink(missing_ok=True)
+        if allow_empty:
+            path.unlink(missing_ok=True)
+        # 空の上書きはしない（既存 session を保護）
         return
     payload = {
         "mode": normalize_work_snapshot_mode(mode),

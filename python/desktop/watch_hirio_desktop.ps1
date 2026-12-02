@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
   Watchdog for HIRIO desktop GUI (python\desktop\main.py).
@@ -90,6 +90,23 @@ function Start-HirioDesktop {
         Write-WatchLog "bat missing: $Bat"
         return
     }
+    # 番人二重起動レース対策: 短い starting ロック中は再起動しない
+    $startLock = Join-Path $LogDir "desktop_starting.lock"
+    if (Test-Path -LiteralPath $startLock) {
+        try {
+            $age = (Get-Date) - (Get-Item -LiteralPath $startLock).LastWriteTime
+            if ($age.TotalSeconds -lt 45) {
+                Write-WatchLog ("start skipped (starting.lock age={0:N0}s)" -f $age.TotalSeconds)
+                return
+            }
+        } catch {}
+    }
+    try {
+        if (-not (Test-Path -LiteralPath $LogDir)) {
+            New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
+        }
+        Set-Content -LiteralPath $startLock -Value ("{0} pid={1}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $PID) -Encoding UTF8
+    } catch {}
     Write-WatchLog "desktop not running -> start_hirio.bat"
     try {
         Start-Process -FilePath $Bat -WorkingDirectory $Repo | Out-Null

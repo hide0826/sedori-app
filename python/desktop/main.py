@@ -117,6 +117,22 @@ class HIRIOApplication:
             _log_error("ui_utils import error:\n" + "".join(traceback.format_exception(type(e), e, e.__traceback__)))
             raise
         
+        # 二重起動防止（2つ目は既存ウィンドウを前面にして終了）
+        try:
+            from utils.single_instance import SingleInstanceGuard
+        except ImportError:
+            from desktop.utils.single_instance import SingleInstanceGuard  # type: ignore
+        self._instance_guard = SingleInstanceGuard()
+        if not self._instance_guard.ensure_primary():
+            QMessageBox.information(
+                None,
+                "HIRIO",
+                "HIRIO はすでに起動しています。\n"
+                "既存のウィンドウを前面にしました。\n\n"
+                "※二重起動するとスタンバイ取込やネット仕入一覧が消えて見えることがあります。",
+            )
+            return False
+
         self.api_client = APIClient()
         try:
             from utils.db_paths import get_hirio_db_path
@@ -135,6 +151,7 @@ class HIRIOApplication:
             )
             raise
         self.main_window = MainWindow(self.api_client)
+        self._instance_guard.bind_main_window(self.main_window)
         if hasattr(self.main_window, "update_recording_mode_ui"):
             self.main_window.update_recording_mode_ui()
         self.main_window.show()
@@ -144,6 +161,7 @@ class HIRIOApplication:
         
         # スタイルシートの適用
         self.load_styles()
+        return True
         
     def load_styles(self):
         """スタイルシートの読み込み"""
@@ -162,7 +180,8 @@ class HIRIOApplication:
         """アプリケーションの実行"""
         try:
             # アプリケーション設定
-            self.setup_application()
+            if self.setup_application() is False:
+                return 0
             
             # メインループの開始
             return self.app.exec()

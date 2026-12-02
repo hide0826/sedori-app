@@ -278,6 +278,10 @@ class InventoryPersistenceMixin:
         """ネット仕入の作業中一覧をディスクへ残す（再起動後も復元）。"""
         if not getattr(self, "is_online_mode", False):
             return
+        # 画面の「仕入管理→ネット仕入」(dev_mode) だけが正本。
+        # 非表示の旧ネット仕入が空のまま保存すると session が消える。
+        if not getattr(self, "dev_mode", False):
+            return
         try:
             if hasattr(self, "sync_inventory_data_from_table"):
                 try:
@@ -285,6 +289,9 @@ class InventoryPersistenceMixin:
                 except Exception:
                     pass
             records = self._work_snapshot_records()
+            # 空メモリでの上書きはしない（明示クリアは _clear_inventory_session）
+            if not records:
+                return
             save_session_records(self._work_snapshot_mode(), records)
         except Exception as exc:
             print(f"[inventory-session] save failed: {exc}")
@@ -309,6 +316,9 @@ class InventoryPersistenceMixin:
 
     def _clear_inventory_session(self) -> None:
         if not getattr(self, "is_online_mode", False):
+            return
+        # 正本タブ以外からの誤クリアを避ける（旧ネット仕入は触らない）
+        if not getattr(self, "dev_mode", False):
             return
         try:
             clear_session_records(self._work_snapshot_mode())

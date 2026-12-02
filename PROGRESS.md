@@ -2,12 +2,18 @@
 
 本体デスクトップ（PySide6）＋事務PWA の詳細。HIRIO 全体の地図は [`C:\HIRIO\PROGRESS.md`](../../PROGRESS.md)。
 
-更新日: 2026-11-29（中古写真の仮SKU→箱同期）
+更新日: 2026-12-01（二重起動でもスタンバイ取込が壊れない対策）
 
 ---
 
 ## いまの状態
 
+**2026-12-01（二重起動対策・スタンバイ取込保護）:**  
+- **単一起動:** `utils/single_instance.py`＋`main.py`。2つ目は既存ウィンドウへ raise して終了（「すでに起動しています」）。  
+- **session 保護:** ネット仕入 `session_current.json` は **dev_mode（仕入管理→ネット仕入）だけ**が保存。空メモリでの上書き／削除はしない（明示クリアのみ）。`save_session_records(..., allow_empty=)`。旧タブの `save_settings` で消える事故を防止。  
+- **番人:** `watch_hirio_desktop.ps1` に `desktop_starting.lock`（約45秒）。番人二重の同時 `start_hirio.bat` を抑止。  
+- 試験: `test_inventory_work_snapshot.py` 5件 OK。  
+**反映は HIRIO 再起動**（番人は次回ループから starting.lock 有効。番人プロセス自体の差し替えは任意）。  
 **2026-11-29（中古写真・仮SKU→箱）:** SKU生成後に `sync_inventory_rows_product_photos` で日付箱へ同期。仮SKU名のファイルは本SKUへ付け替え。関連: `hit_amasearch_match.sync_*`／`listing_mixin._sync_product_photos_after_sku`／`hit_standby` コメント `[tmp_sku:…]`。**反映は HIRIO 再起動**（Web撮影は :8790）。  
 **2026-11-29（再起動確認）:** 本体 commit `4b484d8`（16:33）のあと HIRIO を **16:35 起動済み**。**:8790 HTTP 200**。  
 **2026-11-29（スタンバイキュー取込）:** Web送信は従来どおりキューへ。ネット仕入タブを開いた／表示したときに自動取込（`showEvent`／サブタブ切替／仕入管理タブ表示）。開いたままのときは従来どおり約5秒ごと。関連: `widget._drain_standby_on_visible`／`main_window._on_inventory_dev_subtab_changed`。**HIRIO 再起動済**（案内文は :8790）。  

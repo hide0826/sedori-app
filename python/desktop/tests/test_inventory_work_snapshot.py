@@ -53,3 +53,13 @@ def test_session_records_roundtrip(tmp_path):
     assert rows[0]["ASIN"] == "B0TEST"
     clear_session_records("online", root=tmp_path)
     assert load_session_records("online", root=tmp_path) == []
+
+
+def test_empty_session_save_does_not_wipe_existing(tmp_path):
+    save_session_records("online", [{"商品名": "残す"}], root=tmp_path)
+    save_session_records("online", [], root=tmp_path)  # 空の誤保存は無視
+    rows = load_session_records("online", root=tmp_path)
+    assert len(rows) == 1
+    assert rows[0]["商品名"] == "残す"
+    save_session_records("online", [], root=tmp_path, allow_empty=True)
+    assert load_session_records("online", root=tmp_path) == []
