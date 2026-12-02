@@ -60,7 +60,27 @@
       display:block; width:100%; text-align:center; font-size:1.45rem; font-weight:700;
       padding:26px 16px; margin:10px 0;
     }
+    #mgmtQrOverlay {
+      position:fixed; inset:0; z-index:10001; background:rgba(0,0,0,.72);
+      display:flex; align-items:flex-end; justify-content:center; padding:12px;
+    }
+    #mgmtQrOverlay[hidden] { display:none !important; }
+    .mgmt-qr-sheet {
+      width:min(520px,100%); max-height:min(92vh,760px); overflow:auto;
+      background:#0f172a; border:1px solid #334155; border-radius:14px; padding:14px;
+    }
+    .mgmt-qr-head { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; }
+    .mgmt-qr-head button { background:#243044; padding:8px 12px; }
+    #mgmtQrReader { width:100%; min-height:220px; border-radius:10px; overflow:hidden; background:#020617; }
+    #mgmtQrReader video { width:100%; display:block; }
+    .mgmt-qr-manual { display:grid; gap:6px; margin-top:12px; font-size:.85rem; color:var(--muted); }
+    .mgmt-qr-manual-row { display:flex; gap:8px; }
+    .mgmt-qr-manual input {
+      flex:1 1 auto; min-width:0; padding:8px 10px; border-radius:8px;
+      border:1px solid #334155; background:#020617; color:var(--text); font-size:1rem;
+    }
   </style>
+  <script src="/vendor/html5-qrcode.min.js"></script>
 </head>
 <body>
   <p><a id="backLink" href="#">← 時刻・レシートの画面</a>　<a id="doneLink" href="#">撮影済み</a></p>
@@ -72,6 +92,10 @@
       <button type="button" id="modeJan">JANあり</button>
       <button type="button" class="secondary" id="modeNoJan">JANなし</button>
     </div>
+    <div class="row" style="margin-top:8px">
+      <button type="button" id="mgmtQrOpen">QRで撮る</button>
+    </div>
+    <p class="hint">箱の管理IDラベル（A0001 など）を読むと、この箱の候補から商品を選びます。</p>
     <label class="hint">ルート</label>
     <p id="routeLabel" style="margin:6px 0 10px">読み込み中</p>
     <p id="routeDoneHint">このルートの商品撮影は終わりました。</p>
@@ -104,6 +128,9 @@
       <p class="hint">スマホは縦のままで大丈夫です。画面の横長の範囲が、横長の写真として保存されます。</p>
     </div>
     <label class="btn" id="takePhotoBtn">写真を撮る<input id="productShot" type="file" accept="image/*" capture="environment" /></label>
+    <div class="row" style="margin-top:8px">
+      <button type="button" class="secondary" id="mgmtQrOpenPhoto">QRで別商品へ</button>
+    </div>
     <button type="button" id="finishBtn" disabled>撮影終了</button>
     <ul id="shotList"></ul>
   </div>
@@ -112,11 +139,32 @@
     <p class="hint">HIRIOが起動していれば、付いているJANを使って画像管理のスキャンを実行します。</p>
   </div>
   <div id="status"></div>
+  <div id="mgmtQrOverlay" hidden>
+    <div class="mgmt-qr-sheet" role="dialog" aria-label="管理IDのQR読取">
+      <div class="mgmt-qr-head">
+        <strong>QRで撮る</strong>
+        <button type="button" id="mgmtQrClose" aria-label="閉じる">×</button>
+      </div>
+      <p class="hint">箱の管理IDラベルをかざしてください。読めると候補の商品を選んで撮影へ進みます。</p>
+      <div id="mgmtQrReader"></div>
+      <label class="mgmt-qr-manual">
+        手入力でもOK
+        <span class="mgmt-qr-manual-row">
+          <input id="mgmtQrManual" type="text" placeholder="A0001" autocomplete="off" spellcheck="false" />
+          <button type="button" id="mgmtQrManualGo">開く</button>
+        </span>
+      </label>
+      <p class="hint" id="mgmtQrStatus"></p>
+    </div>
+  </div>
   <script>
     const WEB_ID = "__WEB_ID__";
     let camStream = null;
     let shooting = false;
     let purchases = [];
+    let mgmtQrScanner = null;
+    let mgmtQrBusy = false;
+    let mgmtQrRaf = 0;
     let nearbyRoutes = [];
     let candidateRows = [];
     let candidateGroups = [];
@@ -755,9 +803,187 @@
       const res = await fetch("/api/route/" + encodeURIComponent(WEB_ID) + "/products/scan-request", { method: "POST" });
       setStatus(res.ok ? "HIRIOへスキャンを依頼しました" : "依頼に失敗しました", res.ok ? "ok" : "err");
     });
+    function parseManagementIdFromScan(raw) {
+      let text = String(raw || "").trim().toUpperCase();
+      if (text.indexOf("HIRIO:") === 0) text = text.slice(6).trim();
+      if (!/^([A-Z]+)(\d{4})$/.test(text)) return "";
+      return text;
+    }
+
+    function setMgmtQrStatus(text, kind) {
+      const el = document.getElementById("mgmtQrStatus");
+      if (!el) return;
+      el.textContent = text || "";
+      el.style.color = kind === "err" ? "#ff7b72" : (kind === "ok" ? "#3fb950" : "");
+    }
+
+    function allCandidateRows() {
+      const all = purchases.slice();
+      nearbyRoutes.forEach((group) => (group.purchases || []).forEach((row) => all.push(row)));
+      return all;
+    }
+
+    function findRowForManagement(data) {
+      const wantSku = String(data.sku || "").trim();
+      const wantTmp = String(data.product_temp_sku || "").trim();
+      const wantAsin = String(data.asin || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+      const all = allCandidateRows();
+      return all.find((item) =>
+        (wantSku && skuKey(item) === wantSku)
+        || (wantTmp && skuKey(item) === wantTmp)
+        || (wantAsin && asinKey(item) === wantAsin)
+      ) || null;
+    }
+
+    async function closeMgmtQr() {
+      if (mgmtQrRaf) {
+        cancelAnimationFrame(mgmtQrRaf);
+        mgmtQrRaf = 0;
+      }
+      const video = document.getElementById("mgmtQrVideo");
+      if (video && video.srcObject) {
+        try { video.srcObject.getTracks().forEach((t) => t.stop()); } catch (_e) {}
+        video.srcObject = null;
+      }
+      if (mgmtQrScanner && typeof mgmtQrScanner.stop === "function") {
+        try { await mgmtQrScanner.stop(); } catch (_e) {}
+        try { if (typeof mgmtQrScanner.clear === "function") mgmtQrScanner.clear(); } catch (_e2) {}
+      }
+      mgmtQrScanner = null;
+      mgmtQrBusy = false;
+      const root = document.getElementById("mgmtQrOverlay");
+      if (root) root.hidden = true;
+      const reader = document.getElementById("mgmtQrReader");
+      if (reader) reader.innerHTML = "";
+    }
+
+    async function handleMgmtQrValue(raw) {
+      if (mgmtQrBusy) return;
+      const mid = parseManagementIdFromScan(raw);
+      if (!mid) {
+        setMgmtQrStatus("管理IDとして読めませんでした（例: A0001）", "err");
+        return;
+      }
+      mgmtQrBusy = true;
+      setMgmtQrStatus(mid + " を照合中…");
+      try {
+        const res = await fetch("/api/management-id/" + encodeURIComponent(mid));
+        let data = null;
+        try { data = await res.json(); } catch (_e) { data = null; }
+        if (res.status === 404) throw new Error("管理ID " + mid + " の購入が見つかりません");
+        if (!res.ok || !data || !data.ok) throw new Error((data && data.detail) || "照合に失敗しました");
+        const row = findRowForManagement(data);
+        if (!row) {
+          throw new Error(
+            mid + " は台帳にありますが、この箱の撮影候補に一致するSKU/ASINがありません。" +
+            "ネット仕入へ送って候補を書き出してから再度どうぞ。"
+          );
+        }
+        await closeMgmtQr();
+        chooseProduct(row);
+        setStatus("管理ID " + mid + " の商品を選びました", "ok");
+      } catch (err) {
+        setMgmtQrStatus(err && err.message ? err.message : "照合エラー", "err");
+        mgmtQrBusy = false;
+      }
+    }
+
+    async function startMgmtBarcodeDetector(reader) {
+      if (!window.BarcodeDetector) return false;
+      let formats = [];
+      try {
+        if (typeof BarcodeDetector.getSupportedFormats === "function") {
+          formats = await BarcodeDetector.getSupportedFormats();
+        }
+      } catch (_e) { formats = []; }
+      if (formats.length && formats.indexOf("qr_code") < 0) return false;
+      const detector = new BarcodeDetector({ formats: ["qr_code"] });
+      const video = document.createElement("video");
+      video.id = "mgmtQrVideo";
+      video.setAttribute("playsinline", "");
+      video.muted = true;
+      video.autoplay = true;
+      reader.appendChild(video);
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: "environment" } },
+      });
+      video.srcObject = stream;
+      await video.play();
+      const tick = async () => {
+        if (!document.getElementById("mgmtQrVideo")) return;
+        try {
+          const codes = await detector.detect(video);
+          if (codes && codes.length && codes[0].rawValue) {
+            await handleMgmtQrValue(codes[0].rawValue);
+            return;
+          }
+        } catch (_e) {}
+        mgmtQrRaf = requestAnimationFrame(tick);
+      };
+      mgmtQrRaf = requestAnimationFrame(tick);
+      return true;
+    }
+
+    async function startMgmtHtml5Qr(reader) {
+      if (typeof Html5Qrcode === "undefined") throw new Error("QR読取ライブラリがありません");
+      const scanner = new Html5Qrcode(reader.id);
+      mgmtQrScanner = scanner;
+      await scanner.start(
+        { facingMode: "environment" },
+        { fps: 8, qrbox: { width: 220, height: 220 } },
+        (decoded) => { handleMgmtQrValue(decoded); },
+        () => {}
+      );
+    }
+
+    async function openMgmtQr() {
+      const root = document.getElementById("mgmtQrOverlay");
+      const reader = document.getElementById("mgmtQrReader");
+      reader.innerHTML = "";
+      root.hidden = false;
+      setMgmtQrStatus("");
+      mgmtQrBusy = false;
+      if (!window.isSecureContext || !navigator.mediaDevices) {
+        setMgmtQrStatus("カメラには HTTPS が必要です。下の手入力も使えます。", "err");
+        return;
+      }
+      try {
+        const ok = await startMgmtBarcodeDetector(reader);
+        if (ok) {
+          setMgmtQrStatus("カメラ起動中。QRを枠に入れてください。");
+          return;
+        }
+        await startMgmtHtml5Qr(reader);
+        setMgmtQrStatus("カメラ起動中。QRを枠に入れてください。");
+      } catch (err) {
+        setMgmtQrStatus(
+          (err && err.message ? err.message : "カメラを開けませんでした") + "　下の手入力も使えます。",
+          "err"
+        );
+      }
+    }
+
+    document.getElementById("mgmtQrOpen").addEventListener("click", () => { openMgmtQr(); });
+    document.getElementById("mgmtQrOpenPhoto").addEventListener("click", () => { openMgmtQr(); });
+    document.getElementById("mgmtQrClose").addEventListener("click", () => { closeMgmtQr(); });
+    document.getElementById("mgmtQrOverlay").addEventListener("click", (ev) => {
+      if (ev.target && ev.target.id === "mgmtQrOverlay") closeMgmtQr();
+    });
+    document.getElementById("mgmtQrManualGo").addEventListener("click", () => {
+      handleMgmtQrValue(document.getElementById("mgmtQrManual").value);
+    });
+    document.getElementById("mgmtQrManual").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        handleMgmtQrValue(ev.target.value);
+      }
+    });
+    window.addEventListener("pagehide", () => { closeMgmtQr(); });
+
     const camHint = document.getElementById("camHint");
     if (window.isSecureContext) {
-      camHint.textContent = "商品を選ぶとカメラが開きます。スマホは縦のままで、保存される写真は横長です。";
+      camHint.textContent = "商品を選ぶとカメラが開きます。スマホは縦のままで、保存される写真は横長です。QRで箱の管理IDからも選べます。";
     } else {
       camHint.textContent = "いまのアドレスは http なので、1枚撮るとカメラが閉じます。続けて撮るには https のアドレスで開いてください。";
     }

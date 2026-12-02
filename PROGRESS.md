@@ -2,12 +2,13 @@
 
 本体デスクトップ（PySide6）＋事務PWA の詳細。HIRIO 全体の地図は [`C:\HIRIO\PROGRESS.md`](../../PROGRESS.md)。
 
-更新日: 2026-12-01（二重起動でもスタンバイ取込が壊れない対策）
+更新日: 2026-12-02（ネット仕入商品撮影に管理ID QR）
 
 ---
 
 ## いまの状態
 
+**2026-12-02（ネット仕入商品撮影・管理ID QR）:** `route_photos.html` に「QRで撮る／QRで別商品へ」。`GET /api/management-id/{id}` で台帳突合→候補の SKU/ASIN で商品選択。vendor `html5-qrcode`。**:8792 再起動済** → スマホでネット仕入箱の商品撮影を F5。  
 **2026-12-01（二重起動対策・スタンバイ取込保護）:**  
 - **単一起動:** `utils/single_instance.py`＋`main.py`。2つ目は既存ウィンドウへ raise して終了（「すでに起動しています」）。  
 - **session 保護:** ネット仕入 `session_current.json` は **dev_mode（仕入管理→ネット仕入）だけ**が保存。空メモリでの上書き／削除はしない（明示クリアのみ）。`save_session_records(..., allow_empty=)`。旧タブの `save_settings` で消える事故を防止。  

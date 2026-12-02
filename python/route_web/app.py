@@ -864,6 +864,46 @@ def get_route_purchases(web_id: str) -> JSONResponse:
     )
 
 
+@app.get("/vendor/html5-qrcode.min.js")
+def vendor_html5_qrcode() -> FileResponse:
+    path = STATIC_DIR / "vendor" / "html5-qrcode.min.js"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="html5-qrcode missing")
+    return FileResponse(path, media_type="application/javascript")
+
+
+@app.get("/api/management-id/{management_id}")
+def api_management_id_lookup(management_id: str) -> JSONResponse:
+    """箱ラベルの管理IDから購入台帳を引き、商品撮影の突合キーを返す。"""
+    try:
+        _ensure_shared_on_path()
+        from hit_snapshot import (
+            find_purchase_by_management_id,
+            parse_management_id_from_scan,
+            purchase_amazon_sku,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"shared import failed: {exc}") from exc
+
+    mid = parse_management_id_from_scan(management_id)
+    if not mid:
+        raise HTTPException(status_code=400, detail="invalid management_id")
+    row = find_purchase_by_management_id(mid)
+    if row is None:
+        raise HTTPException(status_code=404, detail="not found")
+    return JSONResponse(
+        {
+            "ok": True,
+            "management_id": mid,
+            "token": str(row.get("token") or ""),
+            "title": str(row.get("title") or ""),
+            "asin": str(row.get("asin") or "").strip().upper(),
+            "sku": purchase_amazon_sku(row),
+            "product_temp_sku": str(row.get("product_temp_sku") or "").strip(),
+        }
+    )
+
+
 @app.post("/api/route/{web_id}/barcode")
 async def read_route_barcode(
     web_id: str,
