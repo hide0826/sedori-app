@@ -2,12 +2,27 @@
 
 本体デスクトップ（PySide6）＋事務PWA の詳細。HIRIO 全体の地図は [`C:\HIRIO\PROGRESS.md`](../../PROGRESS.md)。
 
-更新日: 2026-12-02（商品撮影・カメラ再起動＋購入画像は撮影済み）
+更新日: 2026-12-05（Amazon実振込）
 
 ---
 
 ## いまの状態
 
+**2026-12-05（Amazon実振込・日次自動）:**  
+- `HIRIO_sp_api_daily_sync`（毎朝9時）に実振込取得を追加。`run_sp_api_daily_sync_job.py`（`--deposit-days` 既定90／`--skip-deposits`）。  
+- 財務ロール未許可は警告のみ（日次全体は落とさない）。手動はデータ取得の「SP-APIで実振込を取得」。  
+**2026-12-05（Amazon実振込・SP-API）:**  
+- データ取得→トランザクションに **「SP-APIで実振込を取得」**（Finances financialEventGroups）。  
+- `services/sp_api_deposits.py`／`database/amazon_deposit_db.py`。CSV振込行取込も併用可。  
+- 要「財務と会計」ロール。試験 `test_sp_api_deposits` OK。  
+**2026-12-05（Amazon実振込 CSV）:**  
+- トランザクション取込で注文＋振込行→`amazon_deposits`。販売の `delete_all` は振込テーブルを消さない。  
+**2026-12-03（撮影・巡回→購入一覧の中古画像同期）:**  
+- **双方向:** 購入／スタンバイで「中古を撮る」or「画像を使用する」ON → 巡回の撮影済み（バッジ「購入画像」）は従来どおり。  
+- **新規（逆向き）:** 巡回Webで「撮影終了」すると、箱の商品写真を購入台帳の `hit_snapshots` へ追記し、`image_selection.json` で「画像を使用する」ON＋撮った枚を選択。内容ハッシュで二重取込防止。購入が突合できないときはスキップ。  
+- 実装: `route_web/purchase_photo_sync.py`／`app.py`（`products/confirm`・店舗confirm）／`route_photos.html`（同期メッセージ）／`route_photos_done.html`（案内文）。  
+- 試験: `test_purchase_photo_sync.py` 2件 OK（既存 `test_product_images_sku.py` も OK）。  
+- **反映は :8792 再起動**＋スマホの商品撮影を F5。購入一覧は :8790 側を開き直せば見える。  
 **2026-12-02（商品撮影・カメラ止め＋購入画像は撮影済み）:**  
 - **カメラ固まり対策:** `route_photos.html` に `stopCamera()`。「撮影終了」成功／「画像不要」で選択解除／QR読取オープン／`pagehide` で本番カメラを停止。次の商品選択で `ensureLiveCamera()` が新規 `getUserMedia`。  
 - **購入画像＝撮影済み:** `list_use_images_products` が購入台帳の `image_selection.json`（`use_images`）と撮影候補を SKU優先で突合。`GET .../products/done` に載せ、未撮影リストから除外。撮影済み画面はバッジ「購入画像」。戻すには購入一覧でチェックOFF。  

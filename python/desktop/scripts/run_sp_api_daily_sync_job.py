@@ -6,6 +6,7 @@
 1. FBA残在庫の一番古い受領日を仕入DBの出品日へ書く
 2. 直近の注文を販売DBへ入れ、仕入を販売済みにする
 3. 返品を返金総額へ入れ、全額返金は仕入を返金にする
+4. Finances の実振込を amazon_deposits へ入れる（仕入レポートの「実振込」）
 
 使い方（リポジトリ直下）:
   .\\.venv\\Scripts\\python.exe python\\desktop\\scripts\\run_sp_api_daily_sync_job.py
@@ -62,9 +63,13 @@ def run_daily_sync(
     sales_days: int,
     refund_days: int,
     receipt_lookback_days: int,
+    deposit_days: int = 90,
+    skip_deposits: bool = False,
 ) -> int:
+    from database.amazon_deposit_db import AmazonDepositDatabase
     from database.purchase_db import PurchaseDatabase
     from database.sales_db import SalesDatabase
+    from services.sp_api_deposits import fetch_deposits_via_sp_api
     from services.sp_api_orders import build_sp_api_client
     from services.sp_api_receipt_date import (
         apply_receipt_listed_dates,
@@ -79,8 +84,9 @@ def run_daily_sync(
     client.ensure_credentials()
     purchase_db = PurchaseDatabase()
     sales_db = SalesDatabase()
-    for db in (purchase_db, sales_db):
-        if db.conn is not None:
+    deposit_db = AmazonDepositDatabase()
+    for db in (purchase_db, sales_db, deposit_db):
+        if getattr(db, "conn", None) is not None:
             db.conn.execute("PRAGMA busy_timeout = 30000")
     summary: Dict[str, Any] = {}
     failed = False
@@ -167,6 +173,45 @@ def run_daily_sync(
                 "refunded": refund_result["refunded"],
                 "errors": (refund_result.get("fetch") or {}).get("errors") or [],
             }
+
+        if skip_deposits:
+            on_progress("実振込取得はスキップ（--skip-deposits）")
+            summary["deposits"] = {"skipped": True}
+        else:
+            on_progress(f"実振込を取得中… 過去{deposit_days}日")
+            try:
+                dep_result = fetch_deposits_via_sp_api(
+                    client,
+                    days=deposit_days,
+                    on_progress=on_progress,
+                )
+                deposits = dep_result.get("deposits") or []
+                saved = 0
+                total_yen = 0
+                if deposits:
+                    saved = deposit_db.upsert_many(
+                        deposits,
+                        source_file="sp-api:financialEventGroups:daily",
+                    )
+                    total_yen = sum(int(r.get("amount_yen") or 0) for r in deposits)
+                on_progress(
+                    f"実振込反映 saved={saved} total_yen={total_yen} "
+                    f"finances={dep_result.get('finances_available')}"
+                )
+                for err in dep_result.get("errors") or []:
+                    on_progress(f"WARN deposits: {err}")
+                summary["deposits"] = {
+                    "saved": saved,
+                    "count": len(deposits),
+                    "total_yen": total_yen,
+                    "finances_available": bool(dep_result.get("finances_available")),
+                    "errors": list(dep_result.get("errors") or []),
+                }
+                # 財務ロール未許可などは日次全体を落とさない（警告のみ）
+            except Exception as exc:  # noqa: BLE001
+                failed = True
+                summary["deposits_error"] = str(exc)
+                on_progress(f"ERROR deposits: {exc}")
     finally:
         try:
             purchase_db.close()
@@ -174,6 +219,10 @@ def run_daily_sync(
             pass
         try:
             sales_db.close()
+        except Exception:
+            pass
+        try:
+            deposit_db.close()
         except Exception:
             pass
 
@@ -190,6 +239,12 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--sales-days", type=int, default=2)
     parser.add_argument("--refund-days", type=int, default=14)
     parser.add_argument("--receipt-lookback-days", type=int, default=540)
+    parser.add_argument("--deposit-days", type=int, default=90)
+    parser.add_argument(
+        "--skip-deposits",
+        action="store_true",
+        help="実振込（Finances）取得をスキップする",
+    )
     args = parser.parse_args(argv)
     log_path = _desktop_root() / "logs" / "sp_api_daily_sync.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -200,6 +255,8 @@ def main(argv: Optional[list] = None) -> int:
             sales_days=max(1, int(args.sales_days)),
             refund_days=max(1, int(args.refund_days)),
             receipt_lookback_days=max(1, int(args.receipt_lookback_days)),
+            deposit_days=max(1, min(180, int(args.deposit_days))),
+            skip_deposits=bool(args.skip_deposits),
         )
     except Exception as exc:  # noqa: BLE001
         _log(log_path, f"ERROR {exc}")

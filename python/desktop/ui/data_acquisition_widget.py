@@ -28,6 +28,7 @@ from PySide6.QtGui import QDesktopServices
 from utils.settings_helper import is_pro_enabled
 from desktop.database.product_db import ProductDatabase
 from desktop.database.purchase_db import PurchaseDatabase
+from desktop.database.amazon_deposit_db import AmazonDepositDatabase
 from desktop.database.sales_db import SalesDatabase
 
 import pandas as pd
@@ -44,6 +45,7 @@ class DataAcquisitionWidget(QWidget):
         self.product_db = ProductDatabase()
         self.purchase_db = PurchaseDatabase()
         self.sales_db = SalesDatabase()
+        self.deposit_db = AmazonDepositDatabase()
         self.setup_ui()
 
     def setup_ui(self) -> None:
@@ -248,7 +250,7 @@ class DataAcquisitionWidget(QWidget):
         self.transaction_drop_area.setReadOnly(True)
         self.transaction_drop_area.setPlaceholderText(
             "ここに Amazon 月次トランザクションレポート (CSV/TSV/TXT) をドラッグ＆ドロップしてください。\n"
-            "SKU・注文番号ごとの販売情報を解析し、販売DB（sales）に取り込みます。"
+            "注文行→販売DB、振込行→実振込（amazon_deposits）に取り込みます。"
         )
         self.transaction_drop_area.installEventFilter(self)
         tab_layout.addWidget(self.transaction_drop_area, 1)
@@ -258,6 +260,30 @@ class DataAcquisitionWidget(QWidget):
         run_btn.setStyleSheet("background-color: #28a745; color: white; font-weight: bold;")
         run_btn.clicked.connect(self._run_transaction_import)
         tab_layout.addWidget(run_btn)
+
+        # SP-API 実振込
+        sp_group = QGroupBox("実振込（SP-API 自動取得）")
+        sp_layout = QVBoxLayout(sp_group)
+        sp_hint = QLabel(
+            "Finances API の決済グループから、口座への実振込を取り込みます。\n"
+            "Seller Central のアプリに「財務と会計」ロールが必要です。\n"
+            "毎朝9時の日次同期（HIRIO_sp_api_daily_sync）でも自動取得します。CSV取込も併用可。"
+        )
+        sp_hint.setWordWrap(True)
+        sp_layout.addWidget(sp_hint)
+        sp_row = QHBoxLayout()
+        sp_row.addWidget(QLabel("取得日数:"))
+        self.deposit_days_edit = QLineEdit("90")
+        self.deposit_days_edit.setFixedWidth(64)
+        sp_row.addWidget(self.deposit_days_edit)
+        sp_row.addWidget(QLabel("日（最大180）"))
+        sp_row.addStretch(1)
+        sp_btn = QPushButton("SP-APIで実振込を取得")
+        sp_btn.setStyleSheet("background-color: #0d6efd; color: white; font-weight: bold;")
+        sp_btn.clicked.connect(self._run_sp_api_deposit_fetch)
+        sp_row.addWidget(sp_btn)
+        sp_layout.addLayout(sp_row)
+        tab_layout.addWidget(sp_group)
 
         # URL・デフォルトフォルダをロード
         self._load_transaction_url()
@@ -460,32 +486,78 @@ class DataAcquisitionWidget(QWidget):
             QMessageBox.critical(self, "解析エラー", f"トランザクションレポートの解析に失敗しました。\n{e}")
             return
 
-        if not sales_rows:
-            QMessageBox.information(self, "データなし", "販売DBに取り込むレコードが見つかりませんでした。")
-            return
-
-        # 既存の販売データは一度クリアしてから再取り込み
+        # 振込行（実入金）も同じファイルから取る
+        deposit_rows = []
+        deposit_err = ""
         try:
-            self.sales_db.delete_all()
-            self._append_log("[トランザクション] 既存の販売データをクリアしました。")
-        except Exception as e:
-            QMessageBox.critical(self, "エラー", f"既存販売データのクリアに失敗しました:\n{e}")
+            deposit_rows = self._parse_transfer_deposits(file_path)
+        except Exception as e:  # noqa: BLE001
+            deposit_err = str(e)
+            self._append_log(f"[振込] 解析スキップ: {e}")
+
+        if not sales_rows and not deposit_rows:
+            QMessageBox.information(
+                self,
+                "データなし",
+                "販売・振込とも取り込めるレコードが見つかりませんでした。"
+                + (f"\n振込解析: {deposit_err}" if deposit_err else ""),
+            )
             return
 
         inserted = 0
-        for row in sales_rows:
+        if sales_rows:
+            # 既存の販売データは一度クリアしてから再取り込み
             try:
-                self.sales_db.insert(row)
-                inserted += 1
-            except Exception as e:  # 個別エラーはログだけにして続行
-                self._append_log(f"[トランザクション] 挿入失敗 SKU={row.get('sku')} order_id={row.get('order_id')} error={e}")
+                self.sales_db.delete_all()
+                self._append_log("[トランザクション] 既存の販売データをクリアしました。")
+            except Exception as e:
+                QMessageBox.critical(self, "エラー", f"既存販売データのクリアに失敗しました:\n{e}")
+                return
 
-        self._append_log(f"[トランザクション] 取り込み完了: {inserted} 件（ファイル: {file_path}）")
+            for row in sales_rows:
+                try:
+                    self.sales_db.insert(row)
+                    inserted += 1
+                except Exception as e:  # 個別エラーはログだけにして続行
+                    self._append_log(
+                        f"[トランザクション] 挿入失敗 SKU={row.get('sku')} "
+                        f"order_id={row.get('order_id')} error={e}"
+                    )
+            self._append_log(f"[トランザクション] 取り込み完了: {inserted} 件（ファイル: {file_path}）")
+
+        deposit_n = 0
+        deposit_sum = 0
+        if deposit_rows:
+            try:
+                deposit_n = self.deposit_db.upsert_many(deposit_rows, source_file=file_path)
+                deposit_sum = sum(int(r.get("amount_yen") or 0) for r in deposit_rows)
+                self._append_log(
+                    f"[振込] 取り込み完了: {deposit_n} 件 / 合計 ¥{deposit_sum:,}（ファイル: {file_path}）"
+                )
+            except Exception as e:  # noqa: BLE001
+                self._append_log(f"[振込] 保存失敗: {e}")
+                QMessageBox.warning(self, "振込の保存に失敗", str(e))
+
         QMessageBox.information(
             self,
             "トランザクション取り込み完了",
-            f"販売DBに {inserted} 件のレコードを取り込みました。",
+            f"販売DB: {inserted} 件\n"
+            f"実振込: {deposit_n} 件（合計 ¥{deposit_sum:,}）",
         )
+
+    def _parse_transfer_deposits(self, file_path: str):
+        """トランザクションレポートから振込行を取り出す（shared パーサ）。"""
+        import sys
+
+        # .../repo/sedori-app.github/python/desktop/ui → HIRIO/shared
+        hirio_shared = Path(__file__).resolve().parents[5] / "shared"
+        if hirio_shared.is_dir() and str(hirio_shared) not in sys.path:
+            sys.path.insert(0, str(hirio_shared))
+        from amazon_transaction_deposits import parse_transfer_deposits_from_file
+
+        rows = parse_transfer_deposits_from_file(file_path)
+        self._append_log(f"[振込] 解析結果: {len(rows)} 行")
+        return rows
 
     def _parse_listing_report(self, file_path: str) -> Dict[str, str]:
         """
@@ -681,6 +753,56 @@ class DataAcquisitionWidget(QWidget):
 
         self._append_log(f"[トランザクション] 解析結果: {len(sales_rows)} 行の販売データを取得")
         return sales_rows
+
+    def _run_sp_api_deposit_fetch(self) -> None:
+        """Finances API で実振込を取得して amazon_deposits に保存。"""
+        raw_days = (self.deposit_days_edit.text() if hasattr(self, "deposit_days_edit") else "90") or "90"
+        try:
+            days = int(str(raw_days).strip())
+        except ValueError:
+            days = 90
+        days = max(1, min(180, days))
+
+        try:
+            from desktop.services.sp_api_deposits import fetch_deposits_via_sp_api
+        except ImportError:
+            from services.sp_api_deposits import fetch_deposits_via_sp_api  # type: ignore
+
+        self._append_log(f"[SP-API振込] 開始（直近 {days} 日）…")
+        try:
+            result = fetch_deposits_via_sp_api(
+                days=days,
+                on_progress=lambda m: self._append_log(f"[SP-API振込] {m}"),
+            )
+        except Exception as e:  # noqa: BLE001
+            self._append_log(f"[SP-API振込] 失敗: {e}")
+            QMessageBox.critical(self, "SP-API実振込", f"取得に失敗しました。\n{e}")
+            return
+
+        for err in result.get("errors") or []:
+            self._append_log(f"[SP-API振込] 注意: {err}")
+
+        deposits = result.get("deposits") or []
+        if not deposits:
+            msg = "振込データがありませんでした。"
+            if result.get("errors"):
+                msg += "\n" + "\n".join(str(x) for x in result["errors"])
+            QMessageBox.information(self, "SP-API実振込", msg)
+            return
+
+        try:
+            n = self.deposit_db.upsert_many(deposits, source_file="sp-api:financialEventGroups")
+            total = sum(int(r.get("amount_yen") or 0) for r in deposits)
+            self._append_log(f"[SP-API振込] 保存完了: {n} 件 / 合計 ¥{total:,}")
+            QMessageBox.information(
+                self,
+                "SP-API実振込",
+                f"{n} 件を保存しました。\n合計 ¥{total:,}\n\n"
+                "仕入レポート（:8790）を F5 すると「実振込」に反映されます。",
+            )
+        except Exception as e:  # noqa: BLE001
+            self._append_log(f"[SP-API振込] 保存失敗: {e}")
+            QMessageBox.critical(self, "SP-API実振込", f"保存に失敗しました。\n{e}")
 
     def _append_log(self, message: str) -> None:
         self.log_edit.append(message)
