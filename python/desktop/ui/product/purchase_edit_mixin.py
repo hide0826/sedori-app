@@ -205,6 +205,7 @@ from .support import (
     _purchase_record_shipping_method,
     purchase_record_matches_amazon_mfn_filter,
     purchase_record_matches_non_amazon_channel_filter,
+    is_purchase_incomplete_empty_row,
     _purchase_table_cell_full_text,
 )
 
@@ -829,6 +830,8 @@ class PurchaseEditMixin:
             if hasattr(self, attr_name):
                 setattr(self, attr_name, _filter_keep(getattr(self, attr_name, [])))
 
+        self._delete_purchase_skus_from_history_db(sku_targets)
+
         # 残った行の _row_id 重複も解消（次の編集・削除の誤爆防止）
         for attr_name in ["purchase_all_records_master", "purchase_all_records", "purchase_records"]:
             if hasattr(self, attr_name):
@@ -841,6 +844,109 @@ class PurchaseEditMixin:
         self.filter_purchase_records()
         self.update_purchase_count_label()
         self.save_purchase_snapshot()
+
+    def _delete_purchase_skus_from_history_db(self, skus: Iterable[str]) -> int:
+        """
+        hirio.db(purchases) からも SKU を消す。
+
+        スナップショットだけ消すと、再読込時の merge（DBのみ行の追加）で
+        欠損行が復活するため、両方から消す必要がある。
+        """
+        db = getattr(self, "purchase_history_db", None)
+        if db is None or not hasattr(db, "delete"):
+            return 0
+        deleted = 0
+        for raw in skus or []:
+            sku = str(raw or "").strip()
+            if not sku:
+                continue
+            try:
+                if db.delete(sku):
+                    deleted += 1
+            except Exception as exc:
+                logger.warning("purchases 削除失敗 sku=%s: %s", sku, exc)
+        return deleted
+
+    def on_delete_incomplete_purchase_rows(self):
+        """商品名・価格などが空の誤登録行をまとめて削除する。"""
+        master = self._purchase_master_records()
+        targets = [rec for rec in master if is_purchase_incomplete_empty_row(rec)]
+        if not targets:
+            QMessageBox.information(
+                self,
+                "欠損行削除",
+                "商品名・ASIN・JAN・価格が空の行は見つかりませんでした。",
+            )
+            return
+
+        sample_lines: List[str] = []
+        for rec in targets[:8]:
+            sku = str(rec.get("SKU") or rec.get("sku") or "").strip() or "(SKUなし)"
+            date_s = str(rec.get("仕入れ日") or rec.get("purchase_date") or "").strip() or "(日付なし)"
+            sample_lines.append(f"・{date_s} / {sku}")
+        sample = "\n".join(sample_lines)
+        more = ""
+        if len(targets) > 8:
+            more = f"\n…ほか {len(targets) - 8} 件"
+
+        if QMessageBox.question(
+            self,
+            "欠損行削除の確認",
+            f"商品名・ASIN・JAN・価格がすべて空の行を {len(targets)} 件削除します。\n"
+            "（SKUや画像だけ残っている誤行も対象。hirio.db 側も同時に消します）\n\n"
+            f"{sample}{more}\n\n削除してよろしいですか？",
+        ) != QMessageBox.Yes:
+            return
+
+        target_ids = {id(rec) for rec in targets}
+        target_skus = {
+            str(rec.get("SKU") or rec.get("sku") or "").strip()
+            for rec in targets
+            if str(rec.get("SKU") or rec.get("sku") or "").strip()
+        }
+
+        # id() は同じオブジェクト参照向け。内容キーでも除外して取りこぼしを防ぐ。
+        def _content_key(rec: Dict[str, Any]) -> tuple:
+            return (
+                str(rec.get("SKU") or rec.get("sku") or "").strip(),
+                str(rec.get("仕入れ日") or rec.get("purchase_date") or "").strip(),
+                str(rec.get("_row_id") or "").strip(),
+            )
+
+        target_keys = {_content_key(rec) for rec in targets}
+
+        def _keep_safe(lst):
+            return [
+                rec
+                for rec in (lst or [])
+                if id(rec) not in target_ids and _content_key(rec) not in target_keys
+            ]
+
+        if hasattr(self, "purchase_records"):
+            self.purchase_records = _keep_safe(getattr(self, "purchase_records", []))
+        for attr_name in ["purchase_all_records", "purchase_all_records_master"]:
+            if hasattr(self, attr_name):
+                setattr(self, attr_name, _keep_safe(getattr(self, attr_name, [])))
+
+        db_deleted = self._delete_purchase_skus_from_history_db(target_skus)
+
+        for attr_name in ["purchase_all_records_master", "purchase_all_records", "purchase_records"]:
+            if hasattr(self, attr_name):
+                self._ensure_unique_purchase_row_ids(getattr(self, attr_name, []))
+
+        master = self._purchase_master_records()
+        self._invalidate_purchase_table_full_master()
+        self.populate_purchase_table(master)
+        self._purchase_table_full_master_built = bool(master)
+        self.filter_purchase_records()
+        self.update_purchase_count_label()
+        self.save_purchase_snapshot()
+        QMessageBox.information(
+            self,
+            "欠損行削除",
+            f"{len(targets)} 件を削除しました（hirio.db: {db_deleted} 件）。\n"
+            f"残り: {len(master)} 件",
+        )
 
     def on_delete_all_purchase(self):
         """全行削除（表示中＝フィルタ後の行だけを消す）"""
@@ -865,6 +971,11 @@ class PurchaseEditMixin:
             )
 
         visible_keys = {_rec_key(r) for r in visible}
+        visible_skus = {
+            str(r.get("SKU") or r.get("sku") or "").strip()
+            for r in visible
+            if str(r.get("SKU") or r.get("sku") or "").strip()
+        }
 
         def _keep(lst):
             return [r for r in (lst or []) if _rec_key(r) not in visible_keys]
@@ -874,6 +985,7 @@ class PurchaseEditMixin:
         self.purchase_all_records_master = _keep(
             getattr(self, "purchase_all_records_master", [])
         )
+        self._delete_purchase_skus_from_history_db(visible_skus)
         self._ensure_unique_purchase_row_ids(self.purchase_all_records_master)
         self._ensure_unique_purchase_row_ids(self.purchase_all_records)
         self._invalidate_purchase_table_full_master()

@@ -2,12 +2,18 @@
 
 本体デスクトップ（PySide6）＋事務PWA の詳細。HIRIO 全体の地図は [`C:\HIRIO\PROGRESS.md`](../../PROGRESS.md)。
 
-更新日: 2026-12-05（Amazon実振込）
+更新日: 2026-12-05（仕入DB欠損行削除）
 
 ---
 
 ## いまの状態
 
+**2026-12-05（仕入DB・欠損行削除）:**  
+- 商品名・ASIN・JAN・価格が空の誤行を判定（`is_purchase_incomplete_empty_row`）。「欠損行削除」ボタン追加。  
+- **原因:** スナップショットだけ消すと、再読込の `merge_purchase_history_db_into_display_records(include_db_only_rows=True)` で `hirio.db` purchases から101件が戻っていた。  
+- **対応:** スナップショット1674件＋`purchases` からも同SKUを削除（1775→1674）。行削除／欠損行削除／全行削除時に `purchase_history_db.delete` も実行。  
+- 関連: `ui/product/support.py`／`purchase_edit_mixin.py`／`widget.py`。  
+- **反映は HIRIO 再起動** → **先に「仕入DB保存」せず**「仕入DB再読込」（画面がまだ1775のまま保存すると purchases に戻る）。  
 **2026-12-05（Amazon実振込・日次自動）:**  
 - `HIRIO_sp_api_daily_sync`（毎朝9時）に実振込取得を追加。`run_sp_api_daily_sync_job.py`（`--deposit-days` 既定90／`--skip-deposits`）。  
 - 財務ロール未許可は警告のみ（日次全体は落とさない）。手動はデータ取得の「SP-APIで実振込を取得」。  

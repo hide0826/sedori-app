@@ -545,6 +545,17 @@ class ProductWidget(
         self.delete_purchase_row_button.clicked.connect(self.on_delete_purchase_row)
         controls_layout.addWidget(self.delete_purchase_row_button)
 
+        self.delete_incomplete_purchase_button = QPushButton("欠損行削除")
+        self.delete_incomplete_purchase_button.setToolTip(
+            "商品名・ASIN・JAN・仕入れ価格・販売予定価格がすべて空の行をまとめて削除します。\n"
+            "SKUや画像だけ残っている誤登録も対象です。\n"
+            "スナップショットと hirio.db の両方から消すので、再読込でも戻りません。"
+        )
+        self.delete_incomplete_purchase_button.clicked.connect(
+            self.on_delete_incomplete_purchase_rows
+        )
+        controls_layout.addWidget(self.delete_incomplete_purchase_button)
+
         self.delete_all_purchase_button = QPushButton("全行削除")
         self.delete_all_purchase_button.clicked.connect(self.on_delete_all_purchase)
         controls_layout.addWidget(self.delete_all_purchase_button)

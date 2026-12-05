@@ -122,6 +122,52 @@ def purchase_record_matches_amazon_mfn_filter(record: Dict[str, Any]) -> bool:
     return _purchase_record_shipping_method(record) == "自己発送"
 
 
+def _purchase_record_text(record: Dict[str, Any], *keys: str) -> str:
+    for key in keys:
+        val = record.get(key)
+        if val is None:
+            continue
+        text = str(val).strip()
+        if text and text.lower() not in {"none", "null", "nan"}:
+            return text
+    return ""
+
+
+def _purchase_record_number(record: Dict[str, Any], *keys: str) -> float:
+    for key in keys:
+        val = record.get(key)
+        if val is None or val == "":
+            continue
+        try:
+            return float(str(val).replace(",", "").strip())
+        except (TypeError, ValueError):
+            continue
+    return 0.0
+
+
+def is_purchase_incomplete_empty_row(record: Dict[str, Any]) -> bool:
+    """
+    誤登録の欠損行か（商品名・ASIN・JAN・価格がすべて空/0）。
+
+    SKU・仕入れ日・コンディション・画像だけ残っている残骸も対象。
+    仕入れ個数は 0 でも 1 でもよい。
+    """
+    title = _purchase_record_text(
+        record, "商品名", "product_name", "title", "product_title"
+    )
+    asin = _purchase_record_text(record, "ASIN", "asin")
+    jan = _purchase_record_text(record, "JAN", "jan")
+    price = _purchase_record_number(record, "仕入れ価格", "purchase_price", "cost")
+    planned = _purchase_record_number(
+        record, "販売予定価格", "planned_price", "selling_price"
+    )
+    if title or asin or jan:
+        return False
+    if price != 0 or planned != 0:
+        return False
+    return True
+
+
 def purchase_record_matches_non_amazon_channel_filter(record: Dict[str, Any]) -> bool:
     """販売チャネルが Amazon 以外（メルカリ・ヤフオク等）。"""
     channel = _purchase_record_sales_channel(record)
