@@ -1289,11 +1289,26 @@ class InventoryListingMixin:
                             f"\n検品／証憑不足で除外: {len(receive_skipped)}件"
                             "（購入一覧で検品OK・証憑OK、または情報撮影）"
                         )
+                    # 出品CSVに出したSKU付き行 → 購入一覧を Amazon登録済みにして通常一覧から隠す
+                    purchase_note = ""
+                    try:
+                        from services.hit_amasearch_match import (
+                            register_purchases_from_listing_rows,
+                        )
+
+                        reg = register_purchases_from_listing_rows(included_list)
+                        if reg.registered or reg.already or reg.skipped_no_match:
+                            purchase_note = "\n" + "／".join(reg.summary_lines())
+                        if reg.errors:
+                            purchase_note += "\n" + "／".join(reg.errors[:3])
+                    except Exception as reg_exc:  # noqa: BLE001
+                        print(f"購入一覧SKU反映エラー: {reg_exc}")
+                        purchase_note = f"\n購入一覧へのSKU反映に失敗: {reg_exc}"
                     QMessageBox.information(
                         self,
                         "出品CSV生成完了",
                         f"出品CSV生成が完了しました\n出力数: {result['exported_count']}件 (除外 {excluded_count}件)"
-                        f"{receive_note}\n"
+                        f"{receive_note}{purchase_note}\n"
                         f"保存先: {str(target)}\n\n"
                         f"{auto_hint}",
                     )

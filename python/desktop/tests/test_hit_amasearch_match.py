@@ -25,6 +25,7 @@ from services.hit_amasearch_match import (  # noqa: E402
     apply_hit_purchase_match,
     normalize_asin,
     parse_inventory_date,
+    register_purchases_from_listing_rows,
     resolve_box_from_csv_path,
     _pick_purchase,
 )
@@ -178,11 +179,116 @@ class ApplyMatchTest(unittest.TestCase):
                 result = apply_hit_purchase_match(df, csv_paths=[])
                 self.assertEqual(result.url_filled, 1)
                 self.assertEqual(df.at[0, "出品URL"], "https://jp.mercari.com/item/m999")
+                # SKU「未実装」では本登録しない（URL埋めのみ）
+                self.assertEqual(result.registered, 0)
+                again = hs.find_purchase(token)
+                self.assertIsNotNone(again)
+                assert again is not None
+                self.assertFalse(hs.is_amazon_registered(again))
+
+
+class ListingRegisterTest(unittest.TestCase):
+    def test_register_from_listing_rows_marks_sku(self) -> None:
+        import hit_snapshot as hs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            purchases = root / "hit_purchases.jsonl"
+            snaps = root / "hit_snapshots"
+            snaps.mkdir()
+            token = "ListTokListTok1"
+            purchases.write_text(
+                json.dumps(
+                    {
+                        "token": token,
+                        "at": "2026-12-02T17:00:00+09:00",
+                        "action": "purchased",
+                        "asin": "B00NK5FQZG",
+                        "url": "https://jp.mercari.com/item/m100",
+                        "title": "SHARP 電話",
+                        "buy_yen": 4000,
+                        "sell_yen": 8000,
+                        "image_paths": [],
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            shared = _SHARED if _SHARED.is_dir() else root
+            with mock.patch.object(hs, "PURCHASES_PATH", purchases), mock.patch.object(
+                hs, "purchases_path", return_value=purchases
+            ), mock.patch.object(hs, "SNAPSHOTS_DIR", snaps), mock.patch.object(
+                hs, "snapshots_dir", return_value=snaps
+            ), mock.patch(
+                "services.hit_amasearch_match._ensure_shared_on_path",
+                return_value=shared,
+            ):
+                rows = [
+                    {
+                        "仕入れ日": "2026/12/02 17:33",
+                        "ASIN": "B00NK5FQZG",
+                        "SKU": "20261204-MERCARI-4000-6P-021",
+                        "商品名": "SHARP",
+                        "出品URL": "https://jp.mercari.com/item/m100",
+                    }
+                ]
+                result = register_purchases_from_listing_rows(rows)
                 self.assertEqual(result.registered, 1)
+                self.assertEqual(result.skipped_no_sku, 0)
                 again = hs.find_purchase(token)
                 self.assertIsNotNone(again)
                 assert again is not None
                 self.assertTrue(hs.is_amazon_registered(again))
+                self.assertEqual(
+                    again.get("amazon_registered_sku"),
+                    "20261204-MERCARI-4000-6P-021",
+                )
+
+    def test_register_skips_without_sku(self) -> None:
+        import hit_snapshot as hs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            purchases = root / "hit_purchases.jsonl"
+            snaps = root / "hit_snapshots"
+            snaps.mkdir()
+            token = "NoSkuTokNoSku1"
+            purchases.write_text(
+                json.dumps(
+                    {
+                        "token": token,
+                        "at": "2026-12-02T17:00:00+09:00",
+                        "action": "purchased",
+                        "asin": "B00NK5FQZG",
+                        "url": "https://jp.mercari.com/item/m100",
+                        "title": "SHARP",
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            shared = _SHARED if _SHARED.is_dir() else root
+            with mock.patch.object(hs, "PURCHASES_PATH", purchases), mock.patch.object(
+                hs, "purchases_path", return_value=purchases
+            ), mock.patch(
+                "services.hit_amasearch_match._ensure_shared_on_path",
+                return_value=shared,
+            ):
+                result = register_purchases_from_listing_rows(
+                    [
+                        {
+                            "仕入れ日": "2026/12/02",
+                            "ASIN": "B00NK5FQZG",
+                            "SKU": "未実装",
+                        }
+                    ]
+                )
+                self.assertEqual(result.registered, 0)
+                self.assertEqual(result.skipped_no_sku, 1)
+                again = hs.find_purchase(token)
+                self.assertFalse(hs.is_amazon_registered(again or {}))
 
 
 if __name__ == "__main__":

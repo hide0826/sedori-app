@@ -46,6 +46,7 @@
 **2026-11-29（再起動確認）:** 本体 commit `4b484d8`（16:33）のあと HIRIO を **16:35 起動済み**。**:8790 HTTP 200**。  
 **2026-11-29（スタンバイキュー取込）:** Web送信は従来どおりキューへ。ネット仕入タブを開いた／表示したときに自動取込（`showEvent`／サブタブ切替／仕入管理タブ表示）。開いたままのときは従来どおり約5秒ごと。関連: `widget._drain_standby_on_visible`／`main_window._on_inventory_dev_subtab_changed`。**HIRIO 再起動済**（案内文は :8790）。  
 **2026-11-29（行編集OK高速化）:** OK押下時、証憑スロット未変更なら自動OCR・ローカル再保存・GCSをスキップ。証憑を変えた場合も取引ID／ユーザー名が入っていればOCRしない。既存証憑URLがあればGCS再アップロードしない。行オープン時のWeb証憑取込もOCRしない。関連: `row_edit_dialog._commit_evidence_panel`／`hit_standby.apply_web_evidence_to_inventory_row(enrich_ocr=)`。**HIRIO 再起動済**。  
+**2026-12-06（出品CSV→購入一覧SKU反映）:** 仕入管理の「出品CSV生成」（仕入データ／ネット仕入とも）保存成功後、SKU付き行を ASIN＋仕入れ日±3日で購入台帳と突合し `mark_amazon_registered`。購入一覧の通常表示から外れ「SKU登録済み」へ。関連: `hit_amasearch_match.register_purchases_from_listing_rows`／`listing_mixin.export_listing_csv`。単体 `test_hit_amasearch_match` OK。**反映は HIRIO 再起動**（購入一覧UIは :8790 再起動＋F5）。  
 **2026-11-29（ネット仕入一覧の保持）:** 再起動してもネット仕入一覧を残す。出品CSV作成後にクリアするか確認。クリア／オールクリアで消える。関連: `inventory_work_snapshot.save_session_records`。**HIRIO 再起動済**。  
 **2026-11-29（仕入れ日＝メルカリ購入日時）:** スタンバイ→ネット仕入へ送るとき、`evidence_purchase_datetime`（無ければ取引画面OCR）を仕入れ日にする。台帳の `at`（入力日）は使わない。**HIRIO 再起動済**。  
 **2026-11-29（Web証憑3枚＋古物メタ取込）:** スタンバイ送信時と行の編集オープン時（空欄のみ）に Web 証憑をネット仕入行へ載せる。拡張は出品者・購入日時・商品IDも送る。関連: `hit_standby.apply_web_evidence_to_inventory_row`／`row_edit_dialog._fill_web_evidence_if_empty`／拡張 1.0.9。**HIRIO 再起動済**（撮影メタは :8790＋エージェント＋拡張）。  

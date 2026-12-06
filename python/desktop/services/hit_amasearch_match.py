@@ -504,6 +504,111 @@ def sync_inventory_rows_product_photos(
     return rows_ok, files_ok
 
 
+@dataclass
+class ListingRegisterResult:
+    """出品CSV生成時の購入一覧SKU登録結果。"""
+
+    registered: int = 0
+    already: int = 0
+    skipped_no_sku: int = 0
+    skipped_no_match: int = 0
+    errors: List[str] = field(default_factory=list)
+
+    def summary_lines(self) -> List[str]:
+        lines = [
+            f"購入一覧へSKU反映: {self.registered}件",
+        ]
+        if self.already:
+            lines.append(f"既に登録済み: {self.already}件")
+        if self.skipped_no_sku:
+            lines.append(f"SKU無しでスキップ: {self.skipped_no_sku}件")
+        if self.skipped_no_match:
+            lines.append(f"購入一覧と未突合: {self.skipped_no_match}件")
+        if self.errors:
+            lines.append("注意: " + " / ".join(self.errors[:5]))
+            if len(self.errors) > 5:
+                lines.append(f"…他 {len(self.errors) - 5}件")
+        return lines
+
+
+def register_purchases_from_listing_rows(
+    rows: Sequence[Any],
+) -> ListingRegisterResult:
+    """
+    出品CSVに出した行（SKU付き）を購入一覧へ Amazon登録済みとして反映する。
+
+    仕入データ／ネット仕入どちらも対象。出品URLの有無は問わない。
+    ASIN＋仕入れ日±3日で購入台帳と突合し、実SKUがある行だけ mark する。
+    """
+    result = ListingRegisterResult()
+    if not rows:
+        return result
+
+    shared = _ensure_shared_on_path()
+    if shared is None:
+        result.errors.append("shared フォルダが見つかりません")
+        return result
+
+    from hit_snapshot import mark_amazon_registered
+
+    try:
+        purchases = _load_purchases()
+    except Exception as exc:  # noqa: BLE001
+        result.errors.append(f"購入一覧の読込失敗: {exc}")
+        return result
+
+    used_tokens: Set[str] = set()
+    for row in rows:
+        sku_txt = _cell(row, "SKU", "sku")
+        if not sku_txt or sku_txt == "未実装":
+            result.skipped_no_sku += 1
+            continue
+        asin = normalize_asin(_cell(row, "ASIN", "asin"))
+        if not asin:
+            result.skipped_no_match += 1
+            continue
+        inv_raw = None
+        try:
+            if hasattr(row, "get"):
+                inv_raw = row.get("仕入れ日")
+                if inv_raw is None:
+                    inv_raw = row.get("inventory_date")
+            elif "仕入れ日" in row:
+                inv_raw = row["仕入れ日"]
+        except Exception:
+            inv_raw = None
+        inv_date = parse_inventory_date(inv_raw)
+        purchase = _pick_purchase(asin, inv_date, purchases, used_tokens)
+        if purchase is None:
+            result.skipped_no_match += 1
+            continue
+        token = str(purchase.get("token") or "").strip()
+        if not token:
+            result.skipped_no_match += 1
+            continue
+        used_tokens.add(token)
+        inv_date_txt = inv_date.isoformat() if inv_date else ""
+        try:
+            status, _ = mark_amazon_registered(
+                token,
+                asin=asin,
+                inventory_date=inv_date_txt,
+                sku=sku_txt,
+            )
+            if status == "ok":
+                result.registered += 1
+            elif status == "already":
+                result.already += 1
+            elif status == "no_sku":
+                result.skipped_no_sku += 1
+            else:
+                result.errors.append(f"登録済み更新失敗:{token[:8]}… ({status})")
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("出品CSV後のAmazon登録失敗 token=%s", token)
+            result.errors.append(f"登録済み:{token[:8]}… {exc}")
+    return result
+
+
 def apply_hit_purchase_match(
     inventory_data: Any,
     *,
