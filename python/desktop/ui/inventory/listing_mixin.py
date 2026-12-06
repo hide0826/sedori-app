@@ -1044,7 +1044,7 @@ class InventoryListingMixin:
         ネット仕入の出品CSV関所。
 
         購入台帳に未登録（SKU付きAmazon登録前）の対応行があるときだけ、
-        検品OK＋証憑OKを要求する。台帳に無い行・登録済みは従来どおり通す。
+        検品OK＋取引OKを要求する（証憑は後回し可）。台帳に無い行・登録済みは従来どおり通す。
         """
         try:
             shared_candidates = [Path(r"C:\HIRIO\shared"), Path(r"D:\HIRIO\shared")]
@@ -1096,7 +1096,7 @@ class InventoryListingMixin:
                     status_excluded_count += 1
             
             included_list = status_included_list
-            # ネット仕入: 購入台帳と突合し、未登録は検品OK＋証憑OKのみCSVへ（足りない行だけ除外）
+            # ネット仕入: 購入台帳と突合し、未登録は検品OK＋取引OKのみCSVへ（足りない行だけ除外）
             receive_skipped: List[str] = []
             if getattr(self, "purchase_mode", "store") == "online":
                 gated: List[dict] = []
@@ -1118,7 +1118,7 @@ class InventoryListingMixin:
                     self,
                     "出品CSV生成",
                     "出力できる行がありません。"
-                    "未登録の購入は検品OKと証憑OKが必要です。"
+                    "未登録の購入は検品OKと取引OKが必要です。"
                     "購入一覧で印を付けるか、ネット仕入の情報撮影を行ってください。"
                     + detail,
                 )
@@ -1287,7 +1287,7 @@ class InventoryListingMixin:
                     if receive_skipped:
                         receive_note = (
                             f"\n検品／証憑不足で除外: {len(receive_skipped)}件"
-                            "（購入一覧で検品OK・証憑OK、または情報撮影）"
+                            "（購入一覧で検品OK・取引OK、または情報撮影）"
                         )
                     # 出品CSVに出したSKU付き行 → 購入一覧を Amazon登録済みにして通常一覧から隠す
                     purchase_note = ""

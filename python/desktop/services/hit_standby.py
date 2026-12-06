@@ -518,12 +518,24 @@ def purchase_to_inventory_row(
     if ladder_on:
         comment += "[月別ON]"
 
+    jan = str(
+        item.get("jan")
+        or (raw.get("jan") if isinstance(raw, dict) else "")
+        or (raw.get("JAN") if isinstance(raw, dict) else "")
+        or ""
+    ).strip()
+    jan = "".join(ch for ch in jan if ch.isdigit())
+    if len(jan) == 12:
+        jan = "0" + jan
+    if len(jan) not in {8, 13}:
+        jan = ""
+
     row: Dict[str, Any] = {
         "仕入れ日": purchase_date,
         "コンディション": _condition_for_inventory(raw),
         "SKU": "未実装",
         "ASIN": asin,
-        "JAN": "",
+        "JAN": jan,
         "商品名": title,
         "仕入れ個数": 1,
         "仕入れ価格": buy,

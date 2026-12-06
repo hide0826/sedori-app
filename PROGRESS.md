@@ -2,12 +2,20 @@
 
 本体デスクトップ（PySide6）＋事務PWA の詳細。HIRIO 全体の地図は [`C:\HIRIO\PROGRESS.md`](../../PROGRESS.md)。
 
-更新日: 2026-12-05（仕入DB欠損行削除）
+更新日: 2026-12-06（ネット仕入へJAN引き継ぎ）
 
 ---
 
 ## いまの状態
 
+**2026-12-06（ネット仕入へJAN引き継ぎ）:**  
+- `purchase_to_inventory_row` が購入台帳の `jan` を `"JAN"` 列へ載せる（以前は空文字固定）。  
+- 電脳仕入→購入一覧→スタンバイ→ネット仕入／商品DBでJANが空になる経路を修正。  
+- **反映は HIRIO 再起動**（既に台帳にJANがある行から有効）。  
+**2026-12-06（出品CSV関所・証憑後回し可）:**  
+- ネット仕入の出品CSV関所を **検品OK・取引OK** に変更（証憑は後から一斉撮影で可）。  
+- 関連: `ui/inventory/listing_mixin.py`（shared `listing_csv_block_reason` に追随）。  
+- **反映は HIRIO 再起動**。  
 **2026-12-05（仕入DB・欠損行削除）:**  
 - 商品名・ASIN・JAN・価格が空の誤行を判定（`is_purchase_incomplete_empty_row`）。「欠損行削除」ボタン追加。  
 - **原因:** スナップショットだけ消すと、再読込の `merge_purchase_history_db_into_display_records(include_db_only_rows=True)` で `hirio.db` purchases から101件が戻っていた。  
