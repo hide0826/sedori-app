@@ -208,3 +208,88 @@ def test_upsert_keeps_asin_when_link_omitted(tmp_path: Path):
     row = db.get_by_file_path(path)
     assert row["asin"] == "B08XYZ1234"
     db.close()
+
+
+def test_resolve_sku_from_route_box_prefers_filename(tmp_path: Path):
+    """④リネーム用: 今の箱 route.json のファイル名→SKU（他箱ASINは見ない）。"""
+    import json
+
+    from desktop.services.route_product_seed import resolve_sku_from_route_box
+
+    folder = tmp_path / "フリマ20261130"
+    product_dir = folder / "商品画像"
+    product_dir.mkdir(parents=True)
+    doc = {
+        "product_files": [
+            {
+                "file": "2026-11-30-NET-item-01.jpg",
+                "asin": "B0758D3F8C",
+                "sku": "20261130-MERCARI-2500-6P-002",
+            },
+            {
+                "file": "2026-11-30-NET-item-06.jpg",
+                "asin": "B073WBLVGK",
+                "sku": "20261130-MERCARI-4400-6P-008",
+            },
+            # 同じASINでも別箱向けの古いSKUは route に載せない想定。
+            # 万一別ASINが混ざっても、ファイル名一致が優先されること。
+            {
+                "file": "other.jpg",
+                "asin": "B0758D3F8C",
+                "sku": "20261127-MERCARI-3500-6P-022",
+            },
+        ]
+    }
+    (folder / "route.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+
+    sku = resolve_sku_from_route_box(
+        product_dir,
+        filenames=["2026-11-30-NET-item-01.jpg"],
+        asin="B0758D3F8C",
+    )
+    assert sku == "20261130-MERCARI-2500-6P-002"
+
+    sku2 = resolve_sku_from_route_box(
+        product_dir,
+        filenames=["2026-11-30-NET-item-06.jpg"],
+        asin="B073WBLVGK",
+    )
+    assert sku2 == "20261130-MERCARI-4400-6P-008"
+
+
+def test_resolve_sku_from_route_box_unique_asin_without_filename(tmp_path: Path):
+    import json
+
+    from desktop.services.route_product_seed import resolve_sku_from_route_box
+
+    folder = tmp_path / "フリマ20261130"
+    product_dir = folder / "商品画像"
+    product_dir.mkdir(parents=True)
+    doc = {
+        "product_files": [
+            {"file": "a.jpg", "asin": "B01MU4XN3T", "sku": "20261130-MERCARI-3800-6P-005"},
+            {"file": "b.jpg", "asin": "B01MU4XN3T", "sku": "20261130-MERCARI-3800-6P-005"},
+        ]
+    }
+    (folder / "route.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    sku = resolve_sku_from_route_box(product_dir, filenames=[], asin="B01MU4XN3T")
+    assert sku == "20261130-MERCARI-3800-6P-005"
+
+
+def test_resolve_sku_from_route_box_ignores_ambiguous_asin(tmp_path: Path):
+    """同一箱内で同じASINに別SKUが複数あるときは推測しない。"""
+    import json
+
+    from desktop.services.route_product_seed import resolve_sku_from_route_box
+
+    folder = tmp_path / "フリマ20261130"
+    product_dir = folder / "商品画像"
+    product_dir.mkdir(parents=True)
+    doc = {
+        "product_files": [
+            {"file": "a.jpg", "asin": "B073WBLVGK", "sku": "20261130-MERCARI-4400-6P-008"},
+            {"file": "b.jpg", "asin": "B073WBLVGK", "sku": "20261201-MERCARI-1100-6P-007"},
+        ]
+    }
+    (folder / "route.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    assert resolve_sku_from_route_box(product_dir, filenames=[], asin="B073WBLVGK") == ""

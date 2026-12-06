@@ -2,12 +2,17 @@
 
 本体デスクトップ（PySide6）＋事務PWA の詳細。HIRIO 全体の地図は [`C:\HIRIO\PROGRESS.md`](../../PROGRESS.md)。
 
-更新日: 2026-12-06（ネット仕入へJAN引き継ぎ）
+更新日: 2026-12-06（④リネームを箱routeのASIN/SKU対応）
 
 ---
 
 ## いまの状態
 
+**2026-12-06（④全画像リネーム・箱route優先）:**  
+- `NET-item` 名でも、今の箱 `route.json` のファイル名／ASIN→SKU でリネーム可能に。  
+- 仕入DBフォールバックは **箱日付（フリマYYYYMMDD）一致だけ**（同じASINの古い仕入は使わない）。  
+- 関連: `services/route_product_seed.resolve_sku_from_route_box`／`ui/image_manager/rename_mixin.py`。  
+- 単体 `test_image_asin_link` 13件OK。**反映は HIRIO 再起動**→画像管理で再スキャン→④リネーム。  
 **2026-12-06（ネット仕入へJAN引き継ぎ）:**  
 - `purchase_to_inventory_row` が購入台帳の `jan` を `"JAN"` 列へ載せる（以前は空文字固定）。  
 - 電脳仕入→購入一覧→スタンバイ→ネット仕入／商品DBでJANが空になる経路を修正。  

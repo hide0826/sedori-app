@@ -145,8 +145,102 @@ class ImageManagerRenameMixin:
         )
 
 
+    def _current_box_ymd(self) -> str:
+        """画像フォルダから箱日付 YYYYMMDD（例: フリマ20261130 → 20261130）。"""
+        directory = str(getattr(self, "current_directory", "") or "").strip()
+        if not directory:
+            return ""
+        try:
+            from services.route_product_seed import route_folder_for_image_dir
+            from services.online_box import extract_box_ymd_from_name
+        except ImportError:
+            from desktop.services.route_product_seed import route_folder_for_image_dir
+            from desktop.services.online_box import extract_box_ymd_from_name
+        folder = route_folder_for_image_dir(directory)
+        if folder is None:
+            return ""
+        return extract_box_ymd_from_name(folder.name)
+
+    def _resolve_sku_from_current_route(self, group: JanGroup) -> Optional[str]:
+        """今の箱の route.json だけから SKU を決める（他箱の古い ASIN は見ない）。"""
+        if not group or group.jan == "unknown":
+            return None
+        directory = str(getattr(self, "current_directory", "") or "").strip()
+        if not directory:
+            return None
+        jan_norm, asin_norm = _parse_image_group_key(group.jan)
+        filenames = []
+        for img in group.images or []:
+            path = getattr(img, "path", "") or ""
+            if path:
+                filenames.append(Path(path).name)
+        try:
+            from services.route_product_seed import resolve_sku_from_route_box
+        except ImportError:
+            from desktop.services.route_product_seed import resolve_sku_from_route_box
+        sku = resolve_sku_from_route_box(
+            directory,
+            filenames=filenames,
+            jan=jan_norm or "",
+            asin=asin_norm or "",
+        )
+        return sku or None
+
+    def _search_sku_candidates_for_group(
+        self,
+        group: JanGroup,
+        *,
+        box_ymd: str = "",
+    ) -> List[Dict[str, Any]]:
+        """
+        仕入DBから JAN / ASIN で候補を探す。
+
+        box_ymd があるときは、その箱日付の行だけ（SKU先頭8桁 or 仕入日）。
+        古い同じ ASIN の仕入は混ぜない。
+        """
+        if not group or group.jan == "unknown":
+            return []
+        if not self.product_widget:
+            return []
+        jan_norm, asin_norm = _parse_image_group_key(group.jan)
+        if not jan_norm and not asin_norm:
+            return []
+
+        self._ensure_product_widget_data_loaded()
+        try:
+            from services.online_box import extract_record_box_ymd
+        except ImportError:
+            from desktop.services.online_box import extract_record_box_ymd
+
+        candidates: List[Dict[str, Any]] = []
+        purchase_records = getattr(self.product_widget, "purchase_all_records", []) or []
+        for record in purchase_records:
+            if not isinstance(record, dict):
+                continue
+            matched = False
+            if jan_norm:
+                record_jan = _normalize_jan_for_match(
+                    record.get("JAN") or record.get("jan") or ""
+                )
+                if record_jan and record_jan == jan_norm:
+                    matched = True
+            if not matched and asin_norm:
+                if _record_asin_for_match(record) == asin_norm:
+                    matched = True
+            if not matched:
+                continue
+            sku = str(record.get("SKU") or record.get("sku") or "").strip()
+            if not sku:
+                continue
+            if box_ymd:
+                record_ymd = extract_record_box_ymd(record)
+                if record_ymd != box_ymd:
+                    continue
+            candidates.append(record)
+        return candidates
+
     def _resolve_sku_for_jan_group(self, group: JanGroup) -> Optional[str]:
-        """JANグループに対応するSKUを仕入DB候補から選ぶ（撮影日時に最も近い仕入れ日を優先）。"""
+        """JAN/ASINグループに対応するSKUを仕入DB候補から選ぶ（箱日付優先・撮影日で絞る）。"""
         if not group.jan or group.jan == "unknown":
             return None
 
@@ -154,8 +248,10 @@ class ImageManagerRenameMixin:
             record.capture_dt for record in group.images if record.capture_dt
         ]
         base_capture_dt = min(image_capture_times) if image_capture_times else None
+        box_ymd = self._current_box_ymd()
 
-        sku_candidates = self._search_sku_candidates_by_jan(group.jan)
+        sku_candidates = self._search_sku_candidates_for_group(group, box_ymd=box_ymd)
+        # 箱日付で1件も無いときは、古いASINを拾わず終了（route.json 側に任せる）
         if not sku_candidates:
             return None
 
@@ -166,7 +262,10 @@ class ImageManagerRenameMixin:
         if base_capture_dt and len(sku_candidates) > 1:
             for candidate in sku_candidates:
                 purchase_date_str = str(
-                    candidate.get("仕入れ日") or candidate.get("purchase_date") or ""
+                    candidate.get("仕入れ日")
+                    or candidate.get("仕入日")
+                    or candidate.get("purchase_date")
+                    or ""
                 )
                 if purchase_date_str:
                     try:
@@ -224,7 +323,10 @@ class ImageManagerRenameMixin:
 
 
     def _resolve_sku_for_group_rerename(self, group: JanGroup) -> Optional[str]:
-        """再リネーム用に SKU を推定（仕入DB優先 → ファイル名）。"""
+        """再リネーム用に SKU を推定（今の箱route → 仕入DB(箱日付) → ファイル名）。"""
+        sku = self._resolve_sku_from_current_route(group)
+        if sku:
+            return sku
         sku = self._resolve_sku_for_jan_group(group)
         if sku:
             return sku
@@ -537,11 +639,23 @@ class ImageManagerRenameMixin:
 
         self._ensure_product_widget_data_loaded()
 
-        # まずJANコードから仕入DBのSKU候補を検索
+        # まず今の箱 route → 仕入DB（箱日付・JAN/ASIN）から候補
         sku = ""
-        candidates = []
+        candidates: List[Dict[str, Any]] = []
+        route_sku = self._resolve_sku_from_current_route(group)
         if group.jan and group.jan != "unknown":
-            candidates = self._search_sku_candidates_by_jan(group.jan)
+            candidates = self._search_sku_candidates_for_group(
+                group, box_ymd=self._current_box_ymd()
+            )
+        if route_sku:
+            # route の SKU を候補先頭に（無いときだけ仮レコード）
+            if not any(
+                str(r.get("SKU") or r.get("sku") or "").strip() == route_sku
+                for r in candidates
+            ):
+                candidates = [{"SKU": route_sku, "商品名": "(この箱の route.json)"}] + list(
+                    candidates
+                )
 
         if candidates:
             # 「SKU - 商品名」の形で候補リストを作成

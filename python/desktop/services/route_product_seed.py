@@ -154,6 +154,85 @@ def seed_linked_jans(folder: Path, *, db: Any = None) -> int:
     return _seed_pairs(linked_product_files(folder), db=db)
 
 
+def _iter_route_product_file_dicts(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    lists: List[Any] = [doc.get("product_files") or []]
+    for store in doc.get("stores") or []:
+        if isinstance(store, dict):
+            lists.append(store.get("product_files") or [])
+    for files in lists:
+        for item in files or []:
+            if isinstance(item, dict):
+                rows.append(item)
+    return rows
+
+
+def resolve_sku_from_route_box(
+    image_dir: str | Path,
+    *,
+    filenames: Optional[List[str]] = None,
+    jan: str = "",
+    asin: str = "",
+) -> str:
+    """
+    いま開いている箱の route.json だけから SKU を決める。
+
+    他箱・過去の同じ ASIN 仕入は見ない（古いASINリストを混ぜない）。
+    優先順:
+      1. 画像ファイル名が product_files[].file と一致 → その sku
+      2. この箱内で JAN / ASIN に紐づく sku が一意 → その sku
+    """
+    route_folder = route_folder_for_image_dir(image_dir)
+    if route_folder is None:
+        return ""
+    route_json = route_folder / "route.json"
+    if not route_json.is_file():
+        return ""
+    try:
+        doc = json.loads(route_json.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return ""
+    if not isinstance(doc, dict):
+        return ""
+
+    want_names = {
+        Path(str(name or "")).name.strip().lower()
+        for name in (filenames or [])
+        if str(name or "").strip()
+    }
+    jan_digits = _digits(jan)
+    asin_norm = _normalize_asin(asin)
+
+    file_skus: List[str] = []
+    jan_skus: set[str] = set()
+    asin_skus: set[str] = set()
+    for item in _iter_route_product_file_dicts(doc):
+        sku = str(item.get("sku") or item.get("SKU") or "").strip()
+        if not sku:
+            continue
+        file_name = Path(str(item.get("file") or "")).name.strip()
+        if want_names and file_name.lower() in want_names:
+            file_skus.append(sku)
+        item_jan = _digits(item.get("jan") or item.get("JAN") or "")
+        item_asin = _normalize_asin(item.get("asin") or item.get("ASIN") or "")
+        if jan_digits and item_jan and item_jan == jan_digits:
+            jan_skus.add(sku)
+        if asin_norm and item_asin and item_asin == asin_norm:
+            asin_skus.add(sku)
+
+    if file_skus:
+        # 同一グループ内で複数SKUになったら最多を採用
+        counts: Dict[str, int] = {}
+        for sku in file_skus:
+            counts[sku] = counts.get(sku, 0) + 1
+        return max(counts.items(), key=lambda kv: kv[1])[0]
+    if len(jan_skus) == 1:
+        return next(iter(jan_skus))
+    if len(asin_skus) == 1:
+        return next(iter(asin_skus))
+    return ""
+
+
 def consume_one_scan_request(
     image_widget: Any = None,
     *,
