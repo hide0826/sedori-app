@@ -80,6 +80,24 @@ def test_notify_empty_webhook_skips():
     )
 
 
+def test_build_payload_includes_over360():
+    payload = build_reprice_discord_payload(
+        "weekly369",
+        success_count=5,
+        failed_count=0,
+        targets=5,
+        extra={
+            "over360_count": 3,
+            "over360_skus": ["OLD-1", "OLD-2", "OLD-3"],
+            "at": "2026-12-07T21:00:00",
+        },
+    )
+    desc = payload["embeds"][0]["description"]
+    assert "360日超: 3 件" in desc
+    assert "OLD-1" in desc
+    assert "OLD-2" in desc
+
+
 if __name__ == "__main__":
     test_build_payload_success()
     test_build_payload_partial_failure()

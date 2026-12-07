@@ -203,6 +203,13 @@ def run_weekly369(
         prepared = preprocess_dataframe(df.copy())
         outputs = apply_repricing_rules(prepared, datetime.now(), mode="369")
         items = list(outputs.items or [])
+        # 360日超通知用（追従帯除外前の全件）
+        inventory_for_over360 = list(items)
+        try:
+            if outputs.log_df is not None and not outputs.log_df.empty:
+                inventory_for_over360 = outputs.log_df.to_dict("records")
+        except Exception:
+            pass
 
     config = load_369_config()
     before = len(items)
@@ -266,6 +273,7 @@ def run_weekly369(
         dry_run=False,
         summary=summary,
         failed_rows=failed,
+        inventory_items=inventory_for_over360,
     )
     try:
         from services.repricer_execution_store import record_repricer_execution
@@ -398,6 +406,38 @@ def _failed_skus_from_rows(rows: List[Dict[str, Any]], *, limit: int = 12) -> Li
     return out
 
 
+def _collect_over360_from_items(
+    items: List[Dict[str, Any]], *, limit: int = 20
+) -> tuple[List[str], int]:
+    """改定結果 items から経過日数>360 の SKU を集める。"""
+    try:
+        from utils.repricer_ladder_core import collect_skus_over_days
+    except Exception:
+        try:
+            from desktop.utils.repricer_ladder_core import (  # type: ignore
+                collect_skus_over_days,
+            )
+        except Exception:
+            collect_skus_over_days = None  # type: ignore
+    if collect_skus_over_days is not None:
+        return collect_skus_over_days(items, day_threshold=360, limit=limit)
+    found: List[str] = []
+    total = 0
+    for it in items:
+        sku = str(it.get("sku") or it.get("SKU") or "").strip()
+        if not sku:
+            continue
+        try:
+            days_i = int(float(it.get("days")))
+        except (TypeError, ValueError):
+            continue
+        if days_i > 360:
+            total += 1
+            if len(found) < limit:
+                found.append(sku)
+    return found, total
+
+
 def _notify_discord(
     log_path: Path,
     mode: str,
@@ -406,6 +446,7 @@ def _notify_discord(
     summary: Optional[Dict[str, Any]] = None,
     failed_rows: Optional[List[Dict[str, Any]]] = None,
     error: Optional[str] = None,
+    inventory_items: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     """Discord 通知。失敗してもジョブは継続。"""
     if mode == "smoke" or dry_run:
@@ -416,6 +457,26 @@ def _notify_discord(
         _log(log_path, f"discord notify import skip: {exc}")
         return
     data = dict(summary or {})
+    # 360日超（週次のみ・設定ON時）
+    try:
+        from utils.settings_helper import get_reprice_discord_notify_over_360_days
+    except Exception:
+        try:
+            from desktop.utils.settings_helper import (  # type: ignore
+                get_reprice_discord_notify_over_360_days,
+            )
+        except Exception:
+            get_reprice_discord_notify_over_360_days = lambda: True  # type: ignore
+    if (
+        mode in ("weekly369", "weekly")
+        and get_reprice_discord_notify_over_360_days()
+        and inventory_items
+    ):
+        skus360, count360 = _collect_over360_from_items(list(inventory_items))
+        if count360 > 0:
+            data["over360_skus"] = skus360
+            data["over360_count"] = count360
+            _log(log_path, f"discord over360: {count360} skus")
     try:
         ok = notify_reprice_result(
             mode,

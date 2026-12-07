@@ -2,12 +2,18 @@
 
 本体デスクトップ（PySide6）＋事務PWA の詳細。HIRIO 全体の地図は [`C:\HIRIO\PROGRESS.md`](../../PROGRESS.md)。
 
-更新日: 2026-12-06（④リネームを箱routeのASIN/SKU対応）
+更新日: 2026-12-07（月別クリアボタン）
 
 ---
 
 ## いまの状態
 
+**2026-12-07（月別クリアボタン）:** 仕入DB行編集の月別表に「クリア」（目標到達価格を全空）。`clear_ladder_target_prices_in_table`。**HIRIO再起動**で反映。  
+**2026-12-07（月別運用UX＋360日Discord）:**  
+- 仕入DB行編集: 空欄自動埋め（損益分岐日／等間隔・加重／271–360→500円）、akaji下限表示、到達プレビュー  
+- 共通計算: `utils/repricer_ladder_core.py`（`compute_ladder_fill_empty_prices` 等）  
+- Discord: 設定「360日超を通知に含める」既定ON。週次ジョブ完了通知にSKU一覧（最大20件）  
+- 試験: `test_ladder_fill_empty` OK。**反映は HIRIO 再起動**（設定保存後にジョブへ）  
 **2026-12-07（中古撮影画像の箱コピー優先）:**  
 - `_copy_selected_images` の force フォールバックは `captured_image_paths` → `image_paths`。  
 - 通常は shared `effective_image_paths`（撮影チェックがあれば撮影のみ）を使う。  

@@ -34,12 +34,14 @@ from PySide6.QtWidgets import (
 try:
     from utils._purchase_repricer_imports import (
         apply_even_margin_descent_to_ladder_table,
+        apply_fill_empty_ladder_to_table,
         apply_ladder_rules_to_table,
         apply_ladder_row_elapsed_lock,
         calc_elapsed_days_for_purchase_record,
         collect_ladder_rules_from_table,
         create_ladder_rules_table,
         format_elapsed_days_for_purchase_record,
+        format_ladder_reach_preview,
         get_amazon_fba_simulator_url,
         ladder_rules_to_json,
         load_reprice_config_for_template,
@@ -72,12 +74,14 @@ try:
 except ImportError:
     from desktop.utils._purchase_repricer_imports import (  # type: ignore
         apply_even_margin_descent_to_ladder_table,
+        apply_fill_empty_ladder_to_table,
         apply_ladder_rules_to_table,
         apply_ladder_row_elapsed_lock,
         calc_elapsed_days_for_purchase_record,
         collect_ladder_rules_from_table,
         create_ladder_rules_table,
         format_elapsed_days_for_purchase_record,
+        format_ladder_reach_preview,
         get_amazon_fba_simulator_url,
         ladder_rules_to_json,
         load_reprice_config_for_template,
@@ -496,14 +500,40 @@ class PurchaseRowEditDialog(
         copy_tpl_btn.clicked.connect(self._copy_ladder_from_default_profile)
         ladder_btn_row.addWidget(copy_tpl_btn)
 
-        even_desc_btn = QPushButton("等間隔値下げ")
-        even_desc_btn.setToolTip(
-            "現在以降の最初の出品日数帯から12行目（331-360日）まで、\n"
-            "概算利益率を等間隔で下げながら目標到達価格を自動入力します。\n"
-            "開始利益率: 開始帯に価格があればその利益率、なければ販売予定価格時の利益率。"
+        fill_empty_btn = QPushButton("空欄を自動埋め")
+        fill_empty_btn.setToolTip(
+            "目標到達価格が空の帯だけ埋めます（手入力は残す）。\n"
+            "損益分岐日までの利益率を等間隔または加重で下げ、\n"
+            "ONなら271–360日の空欄を約500円へ段階設定します。"
         )
-        even_desc_btn.clicked.connect(self._on_ladder_even_margin_descent)
-        ladder_btn_row.addWidget(even_desc_btn)
+        fill_empty_btn.clicked.connect(self._on_ladder_fill_empty)
+        ladder_btn_row.addWidget(fill_empty_btn)
+
+        clear_prices_btn = QPushButton("クリア")
+        clear_prices_btn.setToolTip(
+            "目標到達価格をすべて空にします。\n"
+            "空欄の帯は価格維持（Traceのみ）になります。"
+        )
+        clear_prices_btn.clicked.connect(self._on_ladder_clear_prices)
+        ladder_btn_row.addWidget(clear_prices_btn)
+
+        ladder_btn_row.addWidget(QLabel("損益分岐日:"))
+        self._ladder_break_even_spin = QSpinBox()
+        self._ladder_break_even_spin.setRange(30, 360)
+        self._ladder_break_even_spin.setSingleStep(30)
+        self._ladder_break_even_spin.setValue(270)
+        self._ladder_break_even_spin.setSuffix(" 日")
+        self._ladder_break_even_spin.setToolTip("空欄埋めの終端帯（既定270日＝241–270日帯で最終利益率）。")
+        self._ladder_break_even_spin.setFixedWidth(100)
+        self._ladder_break_even_spin.valueChanged.connect(self._refresh_ladder_reach_preview)
+        ladder_btn_row.addWidget(self._ladder_break_even_spin)
+
+        ladder_btn_row.addWidget(QLabel("埋め方:"))
+        self._ladder_fill_mode_combo = QComboBox()
+        self._ladder_fill_mode_combo.addItem("等間隔", "even")
+        self._ladder_fill_mode_combo.addItem("加重（後半加速）", "weighted")
+        self._ladder_fill_mode_combo.setToolTip("等間隔=まっすぐ下げる／加重=日が経つほど値下げが速くなる。")
+        ladder_btn_row.addWidget(self._ladder_fill_mode_combo)
 
         ladder_btn_row.addWidget(QLabel("最終利益率:"))
         self._ladder_even_final_margin_spin = QDoubleSpinBox()
@@ -511,13 +541,34 @@ class PurchaseRowEditDialog(
         self._ladder_even_final_margin_spin.setDecimals(1)
         self._ladder_even_final_margin_spin.setSuffix(" %")
         self._ladder_even_final_margin_spin.setToolTip(
-            "331-360日帯で到達させたい概算利益率(%)（TP価格欄と同じ計算式）。"
+            "損益分岐日の帯で到達させたい概算利益率(%)（手数料込み見込み利益基準）。"
         )
         self._ladder_even_final_margin_spin.setFixedWidth(100)
         ladder_btn_row.addWidget(self._ladder_even_final_margin_spin)
 
+        self._ladder_clearance_500_cb = QCheckBox("271–360日を500円まで")
+        self._ladder_clearance_500_cb.setChecked(True)
+        self._ladder_clearance_500_cb.setToolTip(
+            "空欄埋め時、271–360日帯の空欄を約500円へ段階的に寄せます（手入力は残す）。"
+        )
+        ladder_btn_row.addWidget(self._ladder_clearance_500_cb)
+
         ladder_btn_row.addStretch()
         ladder_outer.addLayout(ladder_btn_row)
+
+        hint_lbl = QLabel(
+            "目標空欄＝その帯は価格維持（Traceのみ）。1–30に想定売価を入れると意図が明確です。"
+            "360日超のDiscord通知は設定→価格改定Discordで全体ONです。"
+        )
+        hint_lbl.setWordWrap(True)
+        hint_lbl.setStyleSheet("color: #9aa;")
+        ladder_outer.addWidget(hint_lbl)
+
+        self._ladder_preview_lbl = QLabel("")
+        self._ladder_preview_lbl.setWordWrap(True)
+        self._ladder_preview_lbl.setStyleSheet("color: #cde;")
+        ladder_outer.addWidget(self._ladder_preview_lbl)
+
         self._ladder_table = create_ladder_rules_table()
         self._ladder_table.setMinimumHeight(220)
         ladder_scroll = QScrollArea()
@@ -542,6 +593,16 @@ class PurchaseRowEditDialog(
         update_ladder_profit_labels(self._ladder_table)
         self._apply_ladder_elapsed_row_lock()
         self._init_ladder_even_final_margin_default()
+        self._refresh_ladder_reach_preview()
+        # 目標変更でプレビュー更新
+        try:
+            from utils.repricer_ladder_table import COL_LADDER_TARGET_PRICE
+        except ImportError:
+            from desktop.utils.repricer_ladder_table import COL_LADDER_TARGET_PRICE  # type: ignore
+        for r in range(self._ladder_table.rowCount()):
+            edit = self._ladder_table.cellWidget(r, COL_LADDER_TARGET_PRICE)
+            if edit is not None and hasattr(edit, "textChanged"):
+                edit.textChanged.connect(lambda _t=None: self._refresh_ladder_reach_preview())
 
         # --- TP0 / TP1 / TP2 / TP3 編集（各帯：価格 → 目標利益率 → 概算利益、色分け）---
         self._ta_group = QGroupBox("TP 価格（Keepa で確認しながら入力）")

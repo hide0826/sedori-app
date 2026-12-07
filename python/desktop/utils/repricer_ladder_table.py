@@ -12,10 +12,18 @@ from typing import Any, Dict, List, Optional
 from utils.repricer_ladder_core import (
     REPRICER_DAY_RANGES,
     LADDER_ROW_INDEX_331_360,
+    DEFAULT_BREAK_EVEN_DAY,
+    DEFAULT_CLEARANCE_FINAL_PRICE,
     band_start_day_for_period_end,
     _is_ladder_row_elapsed_past,
     parse_ladder_rules_json,
     ladder_rules_to_json,
+    margin_percent_from_target_price as core_margin_percent_from_target_price,
+    target_price_from_margin_percent as core_target_price_from_margin_percent,
+    format_akaji_floor_summary,
+    compute_ladder_fill_empty_prices,
+    preview_targets_at_days,
+    row_index_for_break_even_day,
 )
 
 from PySide6.QtCore import Qt
@@ -92,7 +100,7 @@ def format_ladder_estimated_profit(
     base_profit: float,
     target_price: float,
 ) -> str:
-    """TP価格欄と同式: 概算利益 = 見込み利益 - 0.89 × (販売予定 - 目標到達価格)。"""
+    """手数料込み見込み利益基準: 概算利益 = 見込み利益 - 0.89 × (販売予定 - 目標到達価格)。"""
     if target_price <= 0 or sale_price <= 0:
         return "-"
     profit = base_profit - 0.89 * (sale_price - target_price)
@@ -100,6 +108,19 @@ def format_ladder_estimated_profit(
     if rate is None:
         return "-"
     return f"{int(round(profit)):,}（{rate:.1f}%）"
+
+
+def _ladder_akaji_percent(table: QTableWidget, row: int) -> float:
+    combo = table.cellWidget(row, COL_LADDER_AKAJI)
+    if isinstance(combo, QComboBox):
+        try:
+            return float(combo.currentData())
+        except (TypeError, ValueError):
+            try:
+                return float(str(combo.currentText()).replace("%", "").strip())
+            except (TypeError, ValueError):
+                return 2.0
+    return 2.0
 
 
 def update_ladder_profit_labels(table: QTableWidget, row: Optional[int] = None) -> None:
@@ -111,9 +132,19 @@ def update_ladder_profit_labels(table: QTableWidget, row: Optional[int] = None) 
             continue
         price_edit = table.cellWidget(i, COL_LADDER_TARGET_PRICE)
         target = _parse_ladder_price_text(price_edit.text()) if price_edit else 0.0
-        lbl.setText(format_ladder_estimated_profit(sale_price, base_profit, target))
+        profit_txt = format_ladder_estimated_profit(sale_price, base_profit, target)
+        akaji_pct = _ladder_akaji_percent(table, i)
+        akaji_txt = format_akaji_floor_summary(
+            sale_price, base_profit, target, akaji_pct
+        )
+        if target > 0 and akaji_txt != "-":
+            lbl.setText(f"{profit_txt}\n{akaji_txt}")
+        else:
+            lbl.setText(profit_txt)
         lbl.setToolTip(
-            "販売予定価格・見込み利益を基準に、目標到達価格での概算利益（TP価格欄と同じ計算式）"
+            "手数料込みの見込み利益を基準にした概算（目標到達価格）。\n"
+            "下限は akaji% を目標に掛けた床価格とその概算利益です。\n"
+            "目標空欄＝その帯は価格維持（Traceのみ）。"
         )
 
 
@@ -157,7 +188,7 @@ def create_ladder_rules_table(parent: Optional[QWidget] = None) -> QTableWidget:
     table = QTableWidget(parent)
     columns = [
         "出品日数", "アクション", "priceTrace設定", "目標到達価格",
-        "akaji下限(%)", "takane上限(%)", "概算利益（利益率）",
+        "akaji下限(%)", "takane上限(%)", "概算利益／akaji下限（手数料込み）",
     ]
     table.setColumnCount(len(columns))
     table.setHorizontalHeaderLabels(columns)
@@ -212,6 +243,9 @@ def populate_ladder_table_rows(table: QTableWidget, *, connect_action_signals: b
         for val, label in akaji_options:
             akaji_combo.addItem(label, val)
         akaji_combo.setCurrentIndex(1)  # 2%
+        akaji_combo.currentIndexChanged.connect(
+            lambda _i, tbl=table, row=i: update_ladder_profit_labels(tbl, row)
+        )
         table.setCellWidget(i, COL_LADDER_AKAJI, akaji_combo)
 
         takane_combo = NoWheelComboBox()
@@ -400,10 +434,7 @@ def margin_percent_from_target_price(
     target_price: float,
 ) -> Optional[float]:
     """目標到達価格での概算利益率(%)（TP欄・月別表と同式）。"""
-    if target_price <= 0 or sale_price <= 0:
-        return None
-    profit = base_profit - 0.89 * (sale_price - target_price)
-    return (profit / target_price) * 100.0
+    return core_margin_percent_from_target_price(sale_price, base_profit, target_price)
 
 
 def target_price_from_margin_percent(
@@ -412,14 +443,7 @@ def target_price_from_margin_percent(
     margin_percent: float,
 ) -> Optional[float]:
     """概算利益率(%)から目標到達価格を逆算（TP欄・月別表と同式）。"""
-    m = float(margin_percent) / 100.0
-    denom = m - 0.89
-    if abs(denom) < 1e-9:
-        return None
-    price = (base_profit - 0.89 * sale_price) / denom
-    if price <= 0:
-        return None
-    return price
+    return core_target_price_from_margin_percent(sale_price, base_profit, margin_percent)
 
 
 def compute_ladder_even_margin_prices(
@@ -618,6 +642,108 @@ def apply_even_margin_descent_to_ladder_table(
     if filled == 0:
         return False, "価格を設定できた帯がありません。", 0
     return True, msg, filled
+
+
+def collect_ladder_existing_prices(table: QTableWidget) -> Dict[int, Optional[float]]:
+    """表から帯終端日 → 目標到達価格（空は None）。"""
+    out: Dict[int, Optional[float]] = {}
+    for i, (_start, end_day) in enumerate(REPRICER_DAY_RANGES):
+        if i >= table.rowCount():
+            break
+        price_edit = table.cellWidget(i, COL_LADDER_TARGET_PRICE)
+        if not isinstance(price_edit, QLineEdit):
+            out[end_day] = None
+            continue
+        p = _parse_ladder_price_text(price_edit.text())
+        out[end_day] = float(p) if p > 0 else None
+    return out
+
+
+def clear_ladder_target_prices_in_table(table: QTableWidget) -> int:
+    """目標到達価格列をすべて空にする（空＝その帯は価格維持）。戻り値はクリアした件数。"""
+    cleared = 0
+    for i in range(table.rowCount()):
+        price_edit = table.cellWidget(i, COL_LADDER_TARGET_PRICE)
+        if not isinstance(price_edit, QLineEdit):
+            continue
+        if str(price_edit.text() or "").strip() == "":
+            continue
+        price_edit.blockSignals(True)
+        price_edit.setText("")
+        price_edit.blockSignals(False)
+        cleared += 1
+    update_ladder_profit_labels(table)
+    return cleared
+
+
+def apply_fill_empty_ladder_to_table(
+    table: QTableWidget,
+    *,
+    elapsed_days: Optional[int],
+    sale_price: float,
+    base_profit: float,
+    break_even_day: int = DEFAULT_BREAK_EVEN_DAY,
+    final_margin_percent: float = 0.0,
+    mode: str = "even",
+    clearance_to_500: bool = True,
+    clearance_final_price: int = DEFAULT_CLEARANCE_FINAL_PRICE,
+) -> tuple[bool, str, int]:
+    """空欄の目標到達価格だけ埋める（手入力帯は維持）。"""
+    existing = collect_ladder_existing_prices(table)
+    fills, err, filled = compute_ladder_fill_empty_prices(
+        existing_prices_by_end=existing,
+        sale_price=sale_price,
+        base_profit=base_profit,
+        break_even_day=break_even_day,
+        final_margin_percent=final_margin_percent,
+        mode=mode,
+        elapsed_days=elapsed_days,
+        clearance_to_500=clearance_to_500,
+        clearance_final_price=clearance_final_price,
+    )
+    if filled == 0:
+        return False, err or "埋められる空欄がありません。", 0
+
+    applied = 0
+    for i, (_start, end_day) in enumerate(REPRICER_DAY_RANGES):
+        if end_day not in fills or fills[end_day] is None:
+            continue
+        price_edit = table.cellWidget(i, COL_LADDER_TARGET_PRICE)
+        if not isinstance(price_edit, QLineEdit):
+            continue
+        price_edit.setText(str(int(round(float(fills[end_day])))))
+        applied += 1
+
+    update_ladder_profit_labels(table, row=None)
+    mode_jp = "加重（後半加速）" if str(mode).lower() in ("weighted", "accel", "加重") else "等間隔"
+    msg = (
+        f"空欄 {applied} 帯を埋めました（{mode_jp}・損益分岐目安 {int(break_even_day)}日"
+        f"・最終利益率 {float(final_margin_percent):.1f}%）。\n"
+        "手入力済みの帯は変更していません。"
+    )
+    if clearance_to_500:
+        msg += f"\n271–360日の空欄は約{int(clearance_final_price)}円へ段階設定しています。"
+    return True, msg, applied
+
+
+def format_ladder_reach_preview(
+    table: QTableWidget,
+    *,
+    break_even_day: int = DEFAULT_BREAK_EVEN_DAY,
+) -> str:
+    """60 / 180 / 損益分岐日の目標サマリー。"""
+    prices = collect_ladder_existing_prices(table)
+    days = (60, 180, int(break_even_day or DEFAULT_BREAK_EVEN_DAY))
+    preview = preview_targets_at_days(prices, days)
+
+    def _fmt(d: int) -> str:
+        v = preview.get(d)
+        return f"¥{v:,}" if v else "未設定"
+
+    return (
+        f"到達プレビュー: 60日後 {_fmt(60)} ／ 180日後 {_fmt(180)} ／ "
+        f"損益分岐目安({days[2]}日) {_fmt(days[2])}"
+    )
 
 
 def load_reprice_config_for_template() -> Dict[str, Any]:

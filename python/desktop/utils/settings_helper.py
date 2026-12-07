@@ -151,6 +151,7 @@ def get_default_receive_prefecture() -> str:
 
 
 REPRICE_DISCORD_WEBHOOK_KEY = "reprice/discord_webhook_url"
+REPRICE_DISCORD_NOTIFY_OVER_360_KEY = "reprice/discord_notify_over_360_days"
 
 
 def get_reprice_discord_webhook_url() -> str:
@@ -161,3 +162,15 @@ def get_reprice_discord_webhook_url() -> str:
 
 def set_reprice_discord_webhook_url(url: str) -> None:
     _settings().setValue(REPRICE_DISCORD_WEBHOOK_KEY, str(url or "").strip())
+
+
+def get_reprice_discord_notify_over_360_days() -> bool:
+    """360日超SKUを価格改定Discord通知に含めるか（既定ON）。"""
+    v = _settings().value(REPRICE_DISCORD_NOTIFY_OVER_360_KEY, True)
+    if isinstance(v, bool):
+        return v
+    return str(v).strip().lower() not in ("0", "false", "no", "off", "")
+
+
+def set_reprice_discord_notify_over_360_days(enabled: bool) -> None:
+    _settings().setValue(REPRICE_DISCORD_NOTIFY_OVER_360_KEY, bool(enabled))

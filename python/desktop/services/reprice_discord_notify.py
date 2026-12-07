@@ -136,6 +136,27 @@ def build_reprice_discord_payload(
         lines.append("")
         lines.append(f"失敗SKU: {sku_line}")
 
+    over360_total = 0
+    try:
+        over360_total = int(extra.get("over360_count") or 0)
+    except (TypeError, ValueError):
+        over360_total = 0
+    over360_skus = [
+        str(s).strip()
+        for s in (extra.get("over360_skus") or [])
+        if str(s).strip()
+    ]
+    if over360_total > 0 or over360_skus:
+        lines.append("")
+        lines.append(f"360日超: {over360_total or len(over360_skus)} 件")
+        if over360_skus:
+            shown360 = over360_skus[:20]
+            more360 = (over360_total or len(over360_skus)) - len(shown360)
+            line360 = ", ".join(shown360)
+            if more360 > 0:
+                line360 += f" ほか{more360}件"
+            lines.append(line360)
+
     at = str(extra.get("at") or datetime.now().isoformat(timespec="seconds"))
     lines.append("")
     lines.append(f"時刻: {at}")

@@ -34,12 +34,15 @@ from PySide6.QtWidgets import (
 try:
     from utils._purchase_repricer_imports import (
         apply_even_margin_descent_to_ladder_table,
+        apply_fill_empty_ladder_to_table,
         apply_ladder_rules_to_table,
         apply_ladder_row_elapsed_lock,
         calc_elapsed_days_for_purchase_record,
+        clear_ladder_target_prices_in_table,
         collect_ladder_rules_from_table,
         create_ladder_rules_table,
         format_elapsed_days_for_purchase_record,
+        format_ladder_reach_preview,
         get_amazon_fba_simulator_url,
         ladder_rules_to_json,
         load_reprice_config_for_template,
@@ -72,12 +75,15 @@ try:
 except ImportError:
     from desktop.utils._purchase_repricer_imports import (  # type: ignore
         apply_even_margin_descent_to_ladder_table,
+        apply_fill_empty_ladder_to_table,
         apply_ladder_rules_to_table,
         apply_ladder_row_elapsed_lock,
         calc_elapsed_days_for_purchase_record,
+        clear_ladder_target_prices_in_table,
         collect_ladder_rules_from_table,
         create_ladder_rules_table,
         format_elapsed_days_for_purchase_record,
+        format_ladder_reach_preview,
         get_amazon_fba_simulator_url,
         ladder_rules_to_json,
         load_reprice_config_for_template,
@@ -182,27 +188,77 @@ class PurchaseLadderMixin:
         spin.setValue(0.0)
 
     def _on_ladder_even_margin_descent(self) -> None:
-        """現在以降の帯から331-360日帯まで、利益率を等間隔で下げて目標到達価格を埋める。"""
+        """互換: 空欄自動埋め（等間隔）へ委譲。"""
+        if getattr(self, "_ladder_fill_mode_combo", None) is not None:
+            self._ladder_fill_mode_combo.setCurrentIndex(0)
+        self._on_ladder_fill_empty()
+
+    def _on_ladder_fill_empty(self) -> None:
+        """空欄の目標到達価格だけ埋める（損益分岐日・等間隔/加重・500円）。"""
         if not getattr(self, "_ladder_enabled_cb", None) or not self._ladder_enabled_cb.isChecked():
             QMessageBox.information(
                 self,
-                "等間隔値下げ",
+                "空欄を自動埋め",
                 "月別運用がOFFです。ONにしてから実行してください。",
             )
             return
         final_margin = self._ladder_even_final_margin_spin.value()
+        break_even = (
+            int(self._ladder_break_even_spin.value())
+            if getattr(self, "_ladder_break_even_spin", None) is not None
+            else 270
+        )
+        mode = "even"
+        if getattr(self, "_ladder_fill_mode_combo", None) is not None:
+            mode = str(self._ladder_fill_mode_combo.currentData() or "even")
+        clearance = True
+        if getattr(self, "_ladder_clearance_500_cb", None) is not None:
+            clearance = bool(self._ladder_clearance_500_cb.isChecked())
         elapsed = calc_elapsed_days_for_purchase_record(self.record)
-        ok, msg, _filled = apply_even_margin_descent_to_ladder_table(
+        ok, msg, _filled = apply_fill_empty_ladder_to_table(
             self._ladder_table,
             elapsed_days=elapsed,
-            final_margin_percent=final_margin,
             sale_price=self._sale_price_value,
             base_profit=self._current_profit_value,
+            break_even_day=break_even,
+            final_margin_percent=final_margin,
+            mode=mode,
+            clearance_to_500=clearance,
         )
+        self._refresh_ladder_reach_preview()
         if not ok:
-            QMessageBox.warning(self, "等間隔値下げ", msg)
+            QMessageBox.warning(self, "空欄を自動埋め", msg)
             return
-        QMessageBox.information(self, "等間隔値下げ", msg)
+        QMessageBox.information(self, "空欄を自動埋め", msg)
+
+    def _on_ladder_clear_prices(self) -> None:
+        """目標到達価格をすべて空にする（空＝その帯は価格維持）。"""
+        table = getattr(self, "_ladder_table", None)
+        if table is None:
+            return
+        cleared = clear_ladder_target_prices_in_table(table)
+        self._refresh_ladder_reach_preview()
+        QMessageBox.information(
+            self,
+            "クリア",
+            f"目標到達価格を {cleared} 帯クリアしました。\n"
+            "空欄の帯は価格維持（Traceのみ）です。",
+        )
+
+    def _refresh_ladder_reach_preview(self) -> None:
+        lbl = getattr(self, "_ladder_preview_lbl", None)
+        table = getattr(self, "_ladder_table", None)
+        if lbl is None or table is None:
+            return
+        break_even = (
+            int(self._ladder_break_even_spin.value())
+            if getattr(self, "_ladder_break_even_spin", None) is not None
+            else 270
+        )
+        try:
+            lbl.setText(format_ladder_reach_preview(table, break_even_day=break_even))
+        except Exception:
+            lbl.setText("")
 
     def _on_ladder_mode_toggled(self, checked: bool) -> None:
         self._ladder_group.setVisible(checked)

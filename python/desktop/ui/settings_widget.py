@@ -622,11 +622,17 @@ class SettingsWidget(QWidget):
         self.reprice_discord_test_btn = QPushButton("テスト送信")
         self.reprice_discord_test_btn.clicked.connect(self.test_reprice_discord_webhook)
         reprice_discord_layout.addWidget(self.reprice_discord_test_btn, 1, 0, 1, 3)
+        self.reprice_discord_over360_cb = QCheckBox("360日超のSKUを通知に含める（既定ON）")
+        self.reprice_discord_over360_cb.setChecked(True)
+        self.reprice_discord_over360_cb.setToolTip(
+            "週次3-6-9ジョブの完了通知に、出品から360日を超えたSKU一覧を付けます。"
+        )
+        reprice_discord_layout.addWidget(self.reprice_discord_over360_cb, 2, 0, 1, 3)
         hint = QLabel(
             "全件完了・一部失敗・エラー発生を1通ずつ通知します（dry-run は送りません）。"
         )
         hint.setWordWrap(True)
-        reprice_discord_layout.addWidget(hint, 2, 0, 1, 3)
+        reprice_discord_layout.addWidget(hint, 3, 0, 1, 3)
         layout.addWidget(reprice_discord_group)
 
         # プライスター（CSV出品・価格改定画面URL）
@@ -1653,6 +1659,16 @@ PySide6 バージョン: {__import__('PySide6').__version__}
             self.reprice_discord_webhook_edit.setText(
                 self.settings.value("reprice/discord_webhook_url", "")
             )
+        if hasattr(self, "reprice_discord_over360_cb"):
+            try:
+                from utils.settings_helper import get_reprice_discord_notify_over_360_days
+            except ImportError:
+                from desktop.utils.settings_helper import (  # type: ignore
+                    get_reprice_discord_notify_over_360_days,
+                )
+            self.reprice_discord_over360_cb.setChecked(
+                bool(get_reprice_discord_notify_over_360_days())
+            )
         self.pricetar_listing_url_edit.setText(
             self.settings.value("pricetar/listing_url", DEFAULT_PRICETAR_LISTING_URL)
         )
@@ -1774,6 +1790,18 @@ PySide6 バージョン: {__import__('PySide6').__version__}
                 self.settings.setValue(
                     "reprice/discord_webhook_url",
                     self.reprice_discord_webhook_edit.text().strip(),
+                )
+            if hasattr(self, "reprice_discord_over360_cb"):
+                try:
+                    from utils.settings_helper import (
+                        set_reprice_discord_notify_over_360_days,
+                    )
+                except ImportError:
+                    from desktop.utils.settings_helper import (  # type: ignore
+                        set_reprice_discord_notify_over_360_days,
+                    )
+                set_reprice_discord_notify_over_360_days(
+                    self.reprice_discord_over360_cb.isChecked()
                 )
             self.settings.setValue(
                 "pricetar/listing_url",
