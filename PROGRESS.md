@@ -8,6 +8,9 @@
 
 ## いまの状態
 
+**2026-12-07（中古撮影画像の箱コピー優先）:**  
+- `_copy_selected_images` の force フォールバックは `captured_image_paths` → `image_paths`。  
+- 通常は shared `effective_image_paths`（撮影チェックがあれば撮影のみ）を使う。  
 **2026-12-06（④全画像リネーム・箱route優先）:**  
 - `NET-item` 名でも、今の箱 `route.json` のファイル名／ASIN→SKU でリネーム可能に。  
 - 仕入DBフォールバックは **箱日付（フリマYYYYMMDD）一致だけ**（同じASINの古い仕入は使わない）。  

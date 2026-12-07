@@ -286,9 +286,13 @@ def _copy_selected_images(
         return 0
     rels = list(enriched.get("effective_image_paths") or [])
     if not rels and force:
+        # 撮影画像があれば最優先。無ければ元画像
+        force_paths = list(purchase.get("captured_image_paths") or []) or list(
+            purchase.get("image_paths") or []
+        )
         rels = [
             str(p).replace("\\", "/").strip().lstrip("/")
-            for p in (purchase.get("image_paths") or [])
+            for p in force_paths
             if str(p or "").strip()
         ]
     if not rels:
