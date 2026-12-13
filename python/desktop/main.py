@@ -129,6 +129,8 @@ class HIRIOApplication:
                 "HIRIO",
                 "HIRIO はすでに起動しています。\n"
                 "既存のウィンドウを前面にしました。\n\n"
+                "※画面が見えないときはタスクマネージャーで\n"
+                "  python desktop\\main.py を終了してから再起動してください。\n"
                 "※二重起動するとスタンバイ取込やネット仕入一覧が消えて見えることがあります。",
             )
             return False

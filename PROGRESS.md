@@ -2,12 +2,17 @@
 
 本体デスクトップ（PySide6）＋事務PWA の詳細。HIRIO 全体の地図は [`C:\HIRIO\PROGRESS.md`](../../PROGRESS.md)。
 
-更新日: 2026-12-07（月別クリアボタン）
+更新日: 2026-12-13（デスクトップ Session0 ゾンビ対策）
 
 ---
 
 ## いまの状態
 
+**2026-12-13（デスクトップ Session0／二重起動ゾンビ対策）:**  
+- `single_instance`: 既存が ACK しない（画面なし／応答なし）ならロックを奪う。前面化は `showNormal`。  
+- `watch_hirio_desktop.ps1`: Session 0 では起動しない／Session0 の見えない HIRIO を掃除／AtStartup 廃止（logon+5分）。窓判定は EnumWindows。  
+- `purchase_db`: 返金再出品列（`refund_checklist` 等）。  
+- **反映:** 見えない python `desktop\main.py` を終了→**RDP画面から** `start_hirio.bat`。番人は `watch_hirio_desktop.ps1 -Install` 済。  
 **2026-12-07（月別クリアボタン）:** 仕入DB行編集の月別表に「クリア」（目標到達価格を全空）。`clear_ladder_target_prices_in_table`。**HIRIO再起動**で反映。  
 **2026-12-07（月別運用UX＋360日Discord）:**  
 - 仕入DB行編集: 空欄自動埋め（損益分岐日／等間隔・加重／271–360→500円）、akaji下限表示、到達プレビュー  

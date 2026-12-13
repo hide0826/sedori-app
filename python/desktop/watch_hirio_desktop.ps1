@@ -64,8 +64,110 @@ function Get-AppProcesses {
         }
 }
 
+function Get-CurrentSessionId {
+    try {
+        return [int]([System.Diagnostics.Process]::GetCurrentProcess().SessionId)
+    } catch {
+        return -1
+    }
+}
+
+function Test-InteractiveGuiSession {
+    # Session 0 はサービス用。ここに GUI を出すと RDP/コンソールから見えず
+    # 「すでに起動しています」だけが出るゾンビになる。
+    $sid = Get-CurrentSessionId
+    if ($sid -le 0) {
+        return $false
+    }
+    return $true
+}
+
+function Stop-SessionZeroDesktop {
+    $killed = 0
+    foreach ($proc in @(Get-AppProcesses)) {
+        try {
+            $p = Get-Process -Id $proc.ProcessId -ErrorAction Stop
+            if ([int]$p.SessionId -le 0) {
+                Write-WatchLog ("kill session0 desktop pid={0}" -f $proc.ProcessId)
+                Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+                $killed++
+            }
+        } catch {}
+    }
+    return $killed
+}
+
+function Test-HirioWindowAlive {
+    # Qt は MainWindowHandle が 0 のままのことがあるので EnumWindows でタイトルを見る
+    $procs = @(Get-AppProcesses)
+    if ($procs.Count -eq 0) {
+        return $false
+    }
+    $pids = @($procs | ForEach-Object { [int]$_.ProcessId })
+    try {
+        if (-not ("HirioWinEnum" -as [type])) {
+            Add-Type -TypeDefinition @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public class HirioWinEnum {
+  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder s, int n);
+  public static bool HasHirioWindow(int[] targets) {
+    bool found = false;
+    EnumWindows((h, l) => {
+      uint processId = 0;
+      GetWindowThreadProcessId(h, out processId);
+      for (int i = 0; i < targets.Length; i++) {
+        if ((int)processId == targets[i]) {
+          var sb = new StringBuilder(256);
+          GetWindowText(h, sb, 256);
+          if (sb.ToString().IndexOf("HIRIO") >= 0) { found = true; return false; }
+        }
+      }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+}
+"@
+        }
+        return [HirioWinEnum]::HasHirioWindow($pids)
+    } catch {
+        # 判定失敗時はプロセス有無にフォールバック（落とさない）
+        return $true
+    }
+}
+
 function Test-AppRunning {
-    return (@(Get-AppProcesses).Count -gt 0)
+    $procs = @(Get-AppProcesses)
+    if ($procs.Count -eq 0) {
+        return $false
+    }
+    # 起動直後は窓タイトルがまだ無いことがある
+    $youngestMin = 99
+    foreach ($proc in $procs) {
+        try {
+            $p = Get-Process -Id $proc.ProcessId -ErrorAction Stop
+            $age = ((Get-Date) - $p.StartTime).TotalMinutes
+            if ($age -lt $youngestMin) { $youngestMin = $age }
+        } catch {}
+    }
+    if ($youngestMin -lt 2) {
+        return $true
+    }
+    if (Test-HirioWindowAlive) {
+        return $true
+    }
+    # プロセスはあるが HIRIO 窓が無い = ゾンビ。二重起動ガードの原因になるので掃除
+    Write-WatchLog ("zombie desktop detected (procs={0}, no HIRIO window) -> kill" -f $procs.Count)
+    foreach ($proc in $procs) {
+        Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+    Start-Sleep -Seconds 1
+    return $false
 }
 
 function Test-NightlyBusy {
@@ -88,6 +190,10 @@ function Test-NightlyBusy {
 function Start-HirioDesktop {
     if (-not (Test-Path -LiteralPath $Bat)) {
         Write-WatchLog "bat missing: $Bat"
+        return
+    }
+    if (-not (Test-InteractiveGuiSession)) {
+        Write-WatchLog ("start skipped (no interactive session; sid={0})" -f (Get-CurrentSessionId))
         return
     }
     # 番人二重起動レース対策: 短い starting ロック中は再起動しない
@@ -122,9 +228,8 @@ function Install-WatchTask {
         -Execute $ps `
         -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$script`"" `
         -WorkingDirectory $ScriptDir
+    # AtStartup は Session 0 で動きやすく、見えない HIRIO ゾンビの原因になるため使わない
     $triggerLogon = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-    $triggerStartup = New-ScheduledTaskTrigger -AtStartup
-    $triggerStartup.Delay = "PT3M"
     $triggerRepeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
         -RepetitionInterval (New-TimeSpan -Minutes 5) `
         -RepetitionDuration (New-TimeSpan -Days 3650)
@@ -137,16 +242,16 @@ function Install-WatchTask {
         -RestartCount 999 `
         -RestartInterval (New-TimeSpan -Minutes 1) `
         -ExecutionTimeLimit ([TimeSpan]::Zero)
-    # GUI needs an interactive desktop session
+    # GUI needs an interactive desktop session (RDP/コンソール)
     $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
     Register-ScheduledTask `
         -TaskName $TaskName `
         -Action $action `
-        -Trigger @($triggerStartup, $triggerLogon, $triggerRepeat) `
+        -Trigger @($triggerLogon, $triggerRepeat) `
         -Settings $settings `
         -Principal $principal `
         -Force | Out-Null
-    Write-WatchLog "Registered task $TaskName (startup+logon+5min)"
+    Write-WatchLog "Registered task $TaskName (logon+5min; no AtStartup)"
     Write-Host "Manual start: Start-ScheduledTask -TaskName `"$TaskName`""
     Write-Host "Pause: create $PauseFlag"
     Write-Host "Resume: remove $PauseFlag"
@@ -168,7 +273,11 @@ if (-not (Test-Path -LiteralPath $Bat)) {
     exit 1
 }
 
-Write-WatchLog "watchdog start (desktop GUI)"
+Write-WatchLog ("watchdog start (desktop GUI) sid={0}" -f (Get-CurrentSessionId))
+if (-not (Test-InteractiveGuiSession)) {
+    Write-WatchLog "watchdog exit (session 0 / non-interactive; GUI 番人は RDP/ログオンセッションで動かす)"
+    exit 0
+}
 while ($true) {
     if (Test-Path -LiteralPath $PauseFlag) {
         Start-Sleep -Seconds $PollSeconds
@@ -178,6 +287,7 @@ while ($true) {
         Start-Sleep -Seconds $PollSeconds
         continue
     }
+    $null = Stop-SessionZeroDesktop
     if (-not (Test-AppRunning)) {
         Start-HirioDesktop
         Start-Sleep -Seconds 25

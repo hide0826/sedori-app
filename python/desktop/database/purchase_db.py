@@ -116,6 +116,11 @@ class PurchaseDatabase:
             ("sales_channel", "TEXT DEFAULT 'Amazon'"),
             # SP-API運用時に使う在庫保管手数料（現UIでは非表示運用可）
             ("storage_fee", "INTEGER DEFAULT 0"),
+            # 返金再出品（:8790 /refunds）
+            ("refund_checklist", "TEXT"),
+            ("refund_checklist_updated_at", "TEXT"),
+            ("relist_sku", "TEXT"),
+            ("relist_from_sku", "TEXT"),
         ]
 
         for col_name, col_def in new_columns:
@@ -199,6 +204,10 @@ class PurchaseDatabase:
             "repricing_enabled",
             "ladder_enabled",
             "ladder_rules",
+            "refund_checklist",
+            "refund_checklist_updated_at",
+            "relist_sku",
+            "relist_from_sku",
         ]
         # purchase辞書に含まれるキーのみを対象とする
         
