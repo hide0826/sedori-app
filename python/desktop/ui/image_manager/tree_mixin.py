@@ -112,6 +112,7 @@ from .support import (
     _format_group_key_label,
     _group_key_from_db_fields,
     _normalize_image_path,
+    reorder_records_into_group,
     _record_has_any_image_paths,
     _apply_unlinked_item_style,
     _record_jan_matches_group,
@@ -396,79 +397,110 @@ class ImageManagerTreeMixin:
         QMessageBox.information(self, "完了", f"JANグループ {jan} を追加しました。")
 
 
+    def _resolve_drop_target_group(self, target_item: QTreeWidgetItem) -> Optional[JanGroup]:
+        """ドロップ先ツリー項目から JanGroup を取り出す（親/子どちらでも可）。"""
+        if not target_item:
+            return None
+        group = target_item.data(0, Qt.UserRole)
+        if isinstance(group, JanGroup):
+            return group
+        parent = target_item.parent()
+        if parent:
+            group = parent.data(0, Qt.UserRole)
+            if isinstance(group, JanGroup):
+                return group
+        return None
+
+
+    def _merge_images_into_jan_group(self, image_paths: List[str], target_group: JanGroup) -> int:
+        """
+        画像を指定 JANグループの直後へ並べ替えてマージする。
+        Returns: 成功枚数
+        """
+        if not image_paths or not target_group:
+            return 0
+        jan = target_group.jan
+        if not jan or jan == "unknown":
+            return 0
+
+        jan_norm, asin_norm = _parse_image_group_key(jan)
+        group_key = _group_key_from_db_fields(jan=jan_norm, asin=asin_norm) or str(jan).strip()
+        if not group_key or group_key == "unknown":
+            return 0
+
+        target_paths = [img.path for img in (target_group.images or []) if img.path]
+        new_records, success_count = reorder_records_into_group(
+            self.image_records,
+            image_paths,
+            target_paths,
+            group_key,
+        )
+        if success_count <= 0:
+            return 0
+
+        self.image_records = new_records
+
+        move_norm = {_normalize_image_path(p) for p in image_paths if p}
+        for record in self.image_records:
+            if _normalize_image_path(record.path) not in move_norm:
+                continue
+            if hasattr(self.image_db, "update_jan_and_asin"):
+                self.image_db.update_jan_and_asin(record.path, jan_norm, asin_norm)
+            else:
+                self.image_db.update_jan(record.path, jan_norm)
+                if hasattr(self.image_db, "update_asin"):
+                    self.image_db.update_asin(record.path, asin_norm)
+
+        self.jan_groups = self.image_service.group_by_jan(self.image_records)
+        self._jan_title_cache.pop(group_key, None)
+        self.update_tree_widget()
+        return success_count
+
+
     def add_image_to_group(self, image_path: str, target_item: QTreeWidgetItem):
         """画像をJANグループに追加（ドラッグアンドドロップ時）"""
         if not image_path or not target_item:
             return
-        
-        # 画像レコードを取得
+
         image_record = next((r for r in self.image_records if r.path == image_path), None)
         if not image_record:
             QMessageBox.warning(self, "エラー", "画像レコードが見つかりませんでした。")
             return
-        
-        # ターゲットアイテムからJANグループを取得
-        group = target_item.data(0, Qt.UserRole)
-        
-        if isinstance(group, JanGroup):
-            # JANグループが選択された
-            jan = group.jan
-        else:
-            # 子ノード（個別画像）が選択された場合、親グループを取得
-            parent = target_item.parent()
-            if parent:
-                group = parent.data(0, Qt.UserRole)
-                if isinstance(group, JanGroup):
-                    jan = group.jan
-                else:
-                    QMessageBox.warning(self, "エラー", "JANグループが見つかりませんでした。")
-                    return
-            else:
-                QMessageBox.warning(self, "エラー", "JANグループが見つかりませんでした。")
-                return
-        
-        if jan == "unknown":
+
+        group = self._resolve_drop_target_group(target_item)
+        if not group:
+            QMessageBox.warning(self, "エラー", "JANグループが見つかりませんでした。")
+            return
+
+        if group.jan == "unknown":
             QMessageBox.warning(self, "エラー", "JAN不明グループには画像を追加できません。")
             return
-        
-        # 画像のJANコードを更新
-        if self.assign_image_to_jan(image_path, jan):
-            QMessageBox.information(self, "完了", f"画像をJANグループ {jan} に追加しました。")
+
+        if self._merge_images_into_jan_group([image_path], group) > 0:
+            label = _format_group_key_label(group.jan)
+            QMessageBox.information(self, "完了", f"画像をJANグループ {label} に追加しました。")
 
 
     def add_images_to_group(self, image_paths: List[str], target_item: QTreeWidgetItem):
         """複数画像をJANグループに一括追加（ドラッグアンドドロップ時）"""
         if not image_paths or not target_item:
             return
-        
-        # ターゲットアイテムからJANグループを取得
-        group = target_item.data(0, Qt.UserRole)
-        if isinstance(group, JanGroup):
-            jan = group.jan
-        else:
-            parent = target_item.parent()
-            if parent:
-                group = parent.data(0, Qt.UserRole)
-                if isinstance(group, JanGroup):
-                    jan = group.jan
-                else:
-                    QMessageBox.warning(self, "エラー", "JANグループが見つかりませんでした。")
-                    return
-            else:
-                QMessageBox.warning(self, "エラー", "JANグループが見つかりませんでした。")
-                return
-        
-        if jan == "unknown":
+
+        group = self._resolve_drop_target_group(target_item)
+        if not group:
+            QMessageBox.warning(self, "エラー", "JANグループが見つかりませんでした。")
+            return
+
+        if group.jan == "unknown":
             QMessageBox.warning(self, "エラー", "JAN不明グループには画像を追加できません。")
             return
-        
-        success_count = 0
-        for image_path in image_paths:
-            if self.assign_image_to_jan(image_path, jan, show_message=False, refresh_tree=False):
-                success_count += 1
+
+        success_count = self._merge_images_into_jan_group(image_paths, group)
         if success_count > 0:
-            self.update_tree_widget()
-            QMessageBox.information(self, "完了", f"{success_count}枚の画像をJANグループ {jan} に追加しました。")
+            label = _format_group_key_label(group.jan)
+            QMessageBox.information(
+                self, "完了", f"{success_count}枚の画像をJANグループ {label} に追加しました。"
+            )
 
 
     def assign_image_to_jan(self, image_path: str, jan: str, capture_dt: Optional[datetime] = None, show_message: bool = False, refresh_tree: bool = True) -> bool:

@@ -229,6 +229,76 @@ def _normalize_image_path(path: str) -> str:
     return os.path.normcase(os.path.normpath(str(path).strip()))
 
 
+def reorder_records_into_group(
+    records: List[ImageRecord],
+    move_paths: List[str],
+    target_group_paths: List[str],
+    new_group_key: str,
+) -> Tuple[List[ImageRecord], int]:
+    """
+    D&D で指定グループへ画像を寄せるための並び替え。
+
+    move_paths のレコードを new_group_key に更新し、
+    target_group_paths の最後の画像の直後へ挿入する。
+    （group_by_jan は連続同一キーでグループ化するため、隣接させないと見た目が変わらない）
+
+    Returns:
+        (新しい records, 移動できた枚数)
+    """
+    if not records or not move_paths or not new_group_key or new_group_key == "unknown":
+        return list(records or []), 0
+
+    move_norm = {_normalize_image_path(p) for p in move_paths if p}
+    if not move_norm:
+        return list(records), 0
+
+    # ドロップ順を保ちつつ、records に存在するパスだけ拾う
+    path_to_record: Dict[str, ImageRecord] = {}
+    for r in records:
+        norm = _normalize_image_path(r.path)
+        if norm in move_norm and norm not in path_to_record:
+            path_to_record[norm] = r
+
+    ordered_move_norms: List[str] = []
+    for p in move_paths:
+        norm = _normalize_image_path(p)
+        if norm in path_to_record and norm not in ordered_move_norms:
+            ordered_move_norms.append(norm)
+
+    if not ordered_move_norms:
+        return list(records), 0
+
+    target_norm = {_normalize_image_path(p) for p in (target_group_paths or []) if p}
+    # 移動対象自身はアンカーに使わない（グループ内全画像を動かしたとき用）
+    target_norm -= set(ordered_move_norms)
+
+    remaining: List[ImageRecord] = []
+    insert_at: Optional[int] = None
+    for r in records:
+        norm = _normalize_image_path(r.path)
+        if norm in path_to_record:
+            continue
+        remaining.append(r)
+        if norm in target_norm:
+            insert_at = len(remaining)
+
+    if insert_at is None:
+        insert_at = len(remaining)
+
+    moved_records = [
+        ImageRecord(
+            path=path_to_record[norm].path,
+            capture_dt=path_to_record[norm].capture_dt,
+            jan_candidate=new_group_key,
+            width=path_to_record[norm].width,
+            height=path_to_record[norm].height,
+        )
+        for norm in ordered_move_norms
+    ]
+    new_records = remaining[:insert_at] + moved_records + remaining[insert_at:]
+    return new_records, len(moved_records)
+
+
 def _record_has_any_image_paths(record: Dict[str, Any], image_paths: set[str]) -> bool:
     if not record or not image_paths:
         return False

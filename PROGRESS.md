@@ -8,6 +8,8 @@
 
 ## いまの状態
 
+**2026-12-13（撮影終了→購入一覧の中古画像同期）:** `purchase_photo_sync`。ルート／店舗の撮影終了で SKU 一致の購入台帳へ画像を追加＋`use_images`。UI に同期メモ。試験 `test_purchase_photo_sync`。  
+**2026-12-13（画像管理 JANグループ D&D マージ）:** 分断された同一JANをドラッグで寄せる `reorder_records_into_group`。試験 `test_image_group_merge`。**HIRIO再起動**で反映。  
 **2026-12-13（デスクトップ Session0／二重起動ゾンビ対策）:**  
 - `single_instance`: 既存が ACK しない（画面なし／応答なし）ならロックを奪う。前面化は `showNormal`。  
 - `watch_hirio_desktop.ps1`: Session 0 では起動しない／Session0 の見えない HIRIO を掃除／AtStartup 廃止（logon+5分）。窓判定は EnumWindows。  

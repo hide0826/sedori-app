@@ -43,6 +43,7 @@ from route_web.product_images import (
 )
 from route_web.quick_photos import list_recent as list_quick_photos, save_quick_upload
 from route_web.prepare import load_prep_status, prepare_route_folder
+from route_web.purchase_photo_sync import sync_route_product_photos_to_purchase
 from route_web.route_purchases import (
     list_route_purchases,
     list_use_images_products,
@@ -762,6 +763,7 @@ def mark_route_product_no_image(web_id: str, body: ConfirmBody) -> JSONResponse:
 @app.post("/api/route/{web_id}/products/confirm")
 def confirm_route_products(web_id: str, body: ConfirmBody) -> JSONResponse:
     doc = _require_doc(web_id)
+    folder = _require_folder(web_id)
     try:
         doc = confirm_route_product_group(
             doc,
@@ -773,7 +775,21 @@ def confirm_route_products(web_id: str, body: ConfirmBody) -> JSONResponse:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     doc = stamp_updated(doc)
     save_route_json(web_id, doc)
-    return JSONResponse({"ok": True, "route": doc})
+    purchase_sync: Dict[str, Any] = {}
+    try:
+        purchase_sync = sync_route_product_photos_to_purchase(
+            folder,
+            doc,
+            sku=body.sku or "",
+            jan=body.jan or "",
+            asin=body.asin or "",
+        )
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("撮影終了→購入一覧への中古画像同期に失敗: %s", exc)
+        purchase_sync = {"ok": False, "reason": str(exc)}
+    return JSONResponse(
+        {"ok": True, "route": doc, "purchase_sync": purchase_sync}
+    )
 
 
 @app.get("/api/route/{web_id}/products/{filename}")
@@ -1051,6 +1067,7 @@ async def read_route_model_ocr(
 @app.post("/api/route/{web_id}/stores/{store_code}/products/confirm")
 def confirm_products(web_id: str, store_code: str, body: ConfirmBody) -> JSONResponse:
     doc = _require_doc(web_id)
+    folder = _require_folder(web_id)
     try:
         doc = confirm_product_group(
             doc,
@@ -1065,7 +1082,21 @@ def confirm_products(web_id: str, store_code: str, body: ConfirmBody) -> JSONRes
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     doc = stamp_updated(doc)
     save_route_json(web_id, doc)
-    return JSONResponse({"ok": True, "route": doc})
+    purchase_sync: Dict[str, Any] = {}
+    try:
+        purchase_sync = sync_route_product_photos_to_purchase(
+            folder,
+            doc,
+            sku=body.sku or "",
+            jan=body.jan or "",
+            asin=body.asin or "",
+        )
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("店舗撮影終了→購入一覧への中古画像同期に失敗: %s", exc)
+        purchase_sync = {"ok": False, "reason": str(exc)}
+    return JSONResponse(
+        {"ok": True, "route": doc, "purchase_sync": purchase_sync}
+    )
 
 
 @app.post("/api/route/{web_id}/products/scan-request")

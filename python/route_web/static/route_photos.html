@@ -804,6 +804,18 @@
         setStatus("撮影終了を保存できませんでした", "err");
         return;
       }
+      let syncNote = "";
+      try {
+        const payload = await res.json();
+        const sync = payload && payload.purchase_sync;
+        if (sync && sync.ok && Number(sync.added || 0) > 0) {
+          syncNote = "／購入一覧の中古画像にも反映（" + sync.added + "枚）";
+        } else if (sync && sync.ok) {
+          syncNote = "／購入一覧とも同期済み";
+        }
+      } catch (_err) {
+        syncNote = "";
+      }
       doneKeys[linkId(selected)] = true;
       selected = null;
       shotCount = 0;
@@ -812,7 +824,7 @@
       showSelected();
       renderProducts();
       renderCandidates();
-      setStatus("撮影済みに移しました。選択を外しました", "ok");
+      setStatus("撮影済みに移しました。選択を外しました" + syncNote, "ok");
     });
     document.getElementById("scanBtn").addEventListener("click", async () => {
       const res = await fetch("/api/route/" + encodeURIComponent(WEB_ID) + "/products/scan-request", { method: "POST" });
