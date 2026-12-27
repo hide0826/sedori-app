@@ -2,12 +2,13 @@
 
 本体デスクトップ（PySide6）＋事務PWA の詳細。HIRIO 全体の地図は [`C:\HIRIO\PROGRESS.md`](../../PROGRESS.md)。
 
-更新日: 2026-12-27（SP-API 注文・返金の新API移行）
+更新日: 2026-12-27（欠品テンプレとレシート控え）
 
 ---
 
 ## いまの状態
 
+**2026-12-27（欠品テンプレとレシート控え）:** `missing_keywords.json` の条件説明を1行にし、custom4〜6（イヤホン残量／電話子機電池対象外／子機電池交換済み）を追加。未保存だったレシート控え3件もリポジトリへ入れた。DBバックアップ・ログ・認証情報・`.bak` は入れない。  
 **2026-12-27（SP-API 注文・返金の新API移行）:**  
 - 販売取込: `sp_api_orders.fetch_sale_payloads_from_sp_api` が `search_orders`（`GET /orders/2026-01-01/orders`、`includedData=FULFILLMENT,PROCEEDS`）を先に使う。明細は同じ応答の `orderItems`。  
 - ステータス絞り込み `fulfillmentStatuses` に `INVOICE_UNCONFIRMED` が無いので、APIでは絞らず手元で Unshipped / PartiallyShipped / Shipped / InvoiceUnconfirmed だけ残す。保存表記は従来どおり `Shipped` など。  
