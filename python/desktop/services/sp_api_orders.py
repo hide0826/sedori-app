@@ -3,8 +3,8 @@
 """
 SP-API Orders から販売DB用レコードを組み立てる。
 
-- 注文一覧: Orders API getOrders
-- 明細: getOrderItems（SKU・数量・ItemPrice）
+- 注文一覧: Orders API v2026-01-01 searchOrders（明細も同じ応答に含む）
+- 新APIが使えないときだけ、廃止前の getOrders / getOrderItems へ戻す
 - 手数料は Orders API に含まれないため、仕入DBの手数料・仕入値から利益を算出する
 """
 
@@ -38,8 +38,24 @@ SALE_COUNTABLE_TX_METHODS = frozenset(
         "partiallyshipped",
         "partially_shipped",
         "invoiceunconfirmed",
+        "invoice_unconfirmed",
     }
 )
+
+# 販売取込の対象。v0 表記と v2026-01-01 表記の両方を受ける。
+_STATUS_TO_V0 = {
+    "UNSHIPPED": "Unshipped",
+    "PARTIALLY_SHIPPED": "PartiallyShipped",
+    "PARTIALLYSHIPPED": "PartiallyShipped",
+    "SHIPPED": "Shipped",
+    "INVOICE_UNCONFIRMED": "InvoiceUnconfirmed",
+    "INVOICEUNCONFIRMED": "InvoiceUnconfirmed",
+    "PENDING": "Pending",
+    "CANCELLED": "Canceled",
+    "CANCELED": "Canceled",
+    "UNFULFILLABLE": "Unfulfillable",
+    "PENDING_AVAILABILITY": "PendingAvailability",
+}
 
 
 def _ensure_shared_on_path() -> Optional[Path]:
@@ -111,14 +127,143 @@ def format_sale_date(raw: str) -> str:
 
 def _money_amount(node: Any) -> int:
     if not isinstance(node, dict):
-        return 0
+        try:
+            return int(round(float(node)))
+        except (TypeError, ValueError):
+            return 0
     raw = node.get("Amount")
+    if raw is None:
+        raw = node.get("amount")
+    if raw is None:
+        raw = node.get("currencyAmount")
     if raw is None:
         return 0
     try:
         return int(round(float(raw)))
     except (TypeError, ValueError):
         return 0
+
+
+def _norm_status_key(value: Any) -> str:
+    return str(value or "").strip().upper().replace("-", "_").replace(" ", "")
+
+
+def normalize_order_status(value: Any) -> str:
+    """v0 / v2026 のステータスを、販売DBが今まで保存してきた表記へ揃える。"""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    mapped = _STATUS_TO_V0.get(_norm_status_key(text))
+    if mapped:
+        return mapped
+    # PartiallyShipped など、すでに v0 表記ならそのまま
+    compact = text.replace("_", "").replace(" ", "")
+    mapped = _STATUS_TO_V0.get(compact.upper())
+    return mapped or text
+
+
+def _wanted_status_keys(order_statuses: Sequence[str]) -> set[str]:
+    keys: set[str] = set()
+    for status in order_statuses:
+        normalized = normalize_order_status(status)
+        if normalized:
+            keys.add(_norm_status_key(normalized).replace("_", ""))
+    return keys
+
+
+def _item_tax_from_v2026(item: Mapping[str, Any]) -> int:
+    """税が別表示のとき、商品分の税額を返す。別表示が無ければ 0。"""
+    proceeds = item.get("proceeds") if isinstance(item.get("proceeds"), dict) else {}
+    breakdowns = proceeds.get("breakdowns") if isinstance(proceeds, dict) else None
+    if not isinstance(breakdowns, list):
+        return 0
+    for row in breakdowns:
+        if not isinstance(row, dict):
+            continue
+        if str(row.get("type") or "").upper() != "TAX":
+            continue
+        details = row.get("detailedBreakdowns")
+        if not isinstance(details, list):
+            continue
+        for detail in details:
+            if not isinstance(detail, dict):
+                continue
+            if str(detail.get("subtype") or "").upper() == "ITEM":
+                return _money_amount(detail.get("value"))
+    return 0
+
+
+def _item_price_from_v2026(item: Mapping[str, Any]) -> int:
+    proceeds = item.get("proceeds") if isinstance(item.get("proceeds"), dict) else {}
+    breakdowns = proceeds.get("breakdowns") if isinstance(proceeds, dict) else None
+    if isinstance(breakdowns, list):
+        for row in breakdowns:
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("type") or "").upper() == "ITEM":
+                # 税が別表示なら ITEM は税抜。従来の ItemPrice（日本は税込）に近づける。
+                return _money_amount(row.get("subtotal")) + _item_tax_from_v2026(item)
+    product = item.get("product") if isinstance(item.get("product"), dict) else {}
+    price = product.get("price") if isinstance(product, dict) else None
+    if isinstance(price, dict):
+        unit = _money_amount(price.get("unitPrice") or price.get("listingPrice") or price)
+        qty_raw = item.get("quantityOrdered")
+        try:
+            qty = int(qty_raw) if qty_raw is not None else 1
+        except (TypeError, ValueError):
+            qty = 1
+        return unit * max(1, qty)
+    return 0
+
+
+def normalize_order_v2026(order: Mapping[str, Any]) -> Dict[str, Any]:
+    """searchOrders の1注文を、既存の販売変換が読める形へ寄せる。"""
+    fulfillment = order.get("fulfillment") if isinstance(order.get("fulfillment"), dict) else {}
+    status = (
+        fulfillment.get("fulfillmentStatus")
+        or order.get("fulfillmentStatus")
+        or order.get("OrderStatus")
+        or ""
+    )
+    fulfilled_by = str(
+        fulfillment.get("fulfilledBy") or order.get("fulfilledBy") or order.get("FulfillmentChannel") or ""
+    ).upper()
+    if fulfilled_by in ("AMAZON", "AFN"):
+        channel = "AFN"
+    elif fulfilled_by in ("MERCHANT", "MFN"):
+        channel = "MFN"
+    else:
+        channel = fulfilled_by
+    items_out: List[Dict[str, Any]] = []
+    raw_items = order.get("orderItems")
+    if isinstance(raw_items, list):
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            product = item.get("product") if isinstance(item.get("product"), dict) else {}
+            sku = str(
+                product.get("sellerSku") or item.get("sellerSku") or item.get("SellerSKU") or ""
+            ).strip()
+            title = str(product.get("title") or item.get("title") or item.get("Title") or "").strip()
+            qty = item.get("quantityOrdered")
+            if qty is None:
+                qty = item.get("QuantityOrdered")
+            items_out.append(
+                {
+                    "SellerSKU": sku,
+                    "Title": title,
+                    "QuantityOrdered": qty,
+                    "ItemPrice": {"Amount": str(_item_price_from_v2026(item))},
+                }
+            )
+    return {
+        "AmazonOrderId": str(order.get("orderId") or order.get("AmazonOrderId") or "").strip(),
+        "PurchaseDate": str(order.get("createdTime") or order.get("PurchaseDate") or "").strip(),
+        "OrderStatus": normalize_order_status(status),
+        "FulfillmentChannel": channel,
+        "_items": items_out,
+        "_source": "orders_v2026",
+    }
 
 
 def _payload_dict(body: Dict[str, Any]) -> Dict[str, Any]:
@@ -129,13 +274,31 @@ def _payload_dict(body: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def extract_orders_page(body: Dict[str, Any]) -> tuple[List[Dict[str, Any]], str]:
-    """getOrders レスポンスから注文リストと NextToken を取り出す。"""
+    """getOrders / searchOrders の応答から注文リストと次ページトークンを取り出す。"""
     payload = _payload_dict(body)
     orders = payload.get("Orders")
+    source_v2026 = False
     if not isinstance(orders, list):
-        orders = []
+        orders = payload.get("orders")
+        source_v2026 = isinstance(orders, list)
+    if not isinstance(orders, list):
+        orders = body.get("orders") if isinstance(body.get("orders"), list) else []
+        source_v2026 = bool(orders)
     next_token = str(payload.get("NextToken") or "").strip()
-    return [o for o in orders if isinstance(o, dict)], next_token
+    if not next_token:
+        pagination = payload.get("pagination")
+        if not isinstance(pagination, dict):
+            pagination = body.get("pagination") if isinstance(body.get("pagination"), dict) else {}
+        next_token = str(pagination.get("nextToken") or "").strip()
+    out: List[Dict[str, Any]] = []
+    for order in orders:
+        if not isinstance(order, dict):
+            continue
+        if source_v2026 or order.get("orderId"):
+            out.append(normalize_order_v2026(order))
+        else:
+            out.append(order)
+    return out, next_token
 
 
 def extract_order_items_page(body: Dict[str, Any]) -> tuple[List[Dict[str, Any]], str]:
@@ -150,16 +313,16 @@ def extract_order_items_page(body: Dict[str, Any]) -> tuple[List[Dict[str, Any]]
 
 def sales_method_from_order(order: Dict[str, Any]) -> str:
     channel = str(order.get("FulfillmentChannel") or "").upper()
-    if channel == "AFN":
+    if channel in ("AFN", "AMAZON"):
         return "FBA"
-    if channel == "MFN":
+    if channel in ("MFN", "MERCHANT"):
         return "自己発送"
     return channel or "FBA"
 
 
 def transaction_method_from_order(order: Dict[str, Any]) -> str:
     """仕入連動用。出荷済み扱いにできるステータスはそのまま返す。"""
-    status = str(order.get("OrderStatus") or "").strip()
+    status = normalize_order_status(order.get("OrderStatus") or order.get("fulfillmentStatus"))
     return status or "Shipped"
 
 
@@ -292,8 +455,11 @@ def iter_all_orders(
     order_statuses: Sequence[str] = DEFAULT_ORDER_STATUSES,
     sleep_sec: float = 1.0,
     should_cancel: Optional[Callable[[], bool]] = None,
+    on_progress: Optional[Callable[[str], None]] = None,
 ) -> Iterable[Dict[str, Any]]:
     """ページネーションしながら注文を yield する。"""
+    wanted = _wanted_status_keys(order_statuses)
+    use_v2026 = hasattr(client, "search_orders")
     next_token: Optional[str] = None
     first = True
     while True:
@@ -302,13 +468,32 @@ def iter_all_orders(
         if not first and sleep_sec > 0:
             time.sleep(sleep_sec)
         first = False
-        body = client.get_orders(
-            created_after=created_after if not next_token else None,
-            order_statuses=list(order_statuses) if not next_token else None,
-            next_token=next_token,
-        )
+        if use_v2026:
+            try:
+                body = client.search_orders(
+                    created_after=created_after,
+                    pagination_token=next_token,
+                    included_data=("FULFILLMENT", "PROCEEDS"),
+                )
+            except Exception as exc:
+                if next_token:
+                    raise
+                if on_progress:
+                    on_progress(f"新しい注文APIが使えないため、従来の取得へ戻します: {exc}")
+                use_v2026 = False
+                first = True
+                continue
+        else:
+            body = client.get_orders(
+                created_after=created_after if not next_token else None,
+                order_statuses=list(order_statuses) if not next_token else None,
+                next_token=next_token,
+            )
         orders, next_token = extract_orders_page(body)
         for order in orders:
+            status_key = _norm_status_key(normalize_order_status(order.get("OrderStatus"))).replace("_", "")
+            if wanted and status_key and status_key not in wanted:
+                continue
             yield order
         if not next_token:
             return
@@ -331,6 +516,8 @@ def fetch_order_items(
         if not first and sleep_sec > 0:
             time.sleep(sleep_sec)
         first = False
+        if not hasattr(client, "get_order_items"):
+            break
         body = client.get_order_items(order_id, next_token=next_token)
         page, next_token = extract_order_items_page(body)
         items.extend(page)
@@ -366,6 +553,7 @@ def fetch_sale_payloads_from_sp_api(
         order_statuses=order_statuses,
         sleep_sec=sleep_sec,
         should_cancel=should_cancel,
+        on_progress=on_progress,
     ):
         if should_cancel and should_cancel():
             canceled = True
@@ -376,16 +564,20 @@ def fetch_sale_payloads_from_sp_api(
             on_progress(f"注文取得中… {orders_seen} 件目 ({order_id or '—'})")
         if not order_id:
             continue
-        try:
-            items = fetch_order_items(
-                client,
-                order_id,
-                sleep_sec=max(0.3, sleep_sec * 0.5),
-                should_cancel=should_cancel,
-            )
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"{order_id}: {exc}")
-            continue
+        embedded = order.get("_items")
+        if isinstance(embedded, list) and embedded:
+            items = [row for row in embedded if isinstance(row, dict)]
+        else:
+            try:
+                items = fetch_order_items(
+                    client,
+                    order_id,
+                    sleep_sec=max(0.3, sleep_sec * 0.5),
+                    should_cancel=should_cancel,
+                )
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{order_id}: {exc}")
+                continue
         if should_cancel and should_cancel():
             canceled = True
             break

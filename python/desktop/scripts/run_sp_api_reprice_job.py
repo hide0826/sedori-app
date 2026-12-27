@@ -129,6 +129,8 @@ def run_smoke(log_path: Path) -> int:
         "patch_listing_price",
         "get_item_offers_batch",
         "get_orders",
+        "search_orders",
+        "list_transactions",
         "create_feed_document",
         "upload_feed_document",
         "create_feed",

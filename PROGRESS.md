@@ -2,12 +2,21 @@
 
 本体デスクトップ（PySide6）＋事務PWA の詳細。HIRIO 全体の地図は [`C:\HIRIO\PROGRESS.md`](../../PROGRESS.md)。
 
-更新日: 2026-12-13（デスクトップ Session0 ゾンビ対策）
+更新日: 2026-12-27（SP-API 注文・返金の新API移行）
 
 ---
 
 ## いまの状態
 
+**2026-12-27（SP-API 注文・返金の新API移行）:**  
+- 販売取込: `sp_api_orders.fetch_sale_payloads_from_sp_api` が `search_orders`（`GET /orders/2026-01-01/orders`、`includedData=FULFILLMENT,PROCEEDS`）を先に使う。明細は同じ応答の `orderItems`。  
+- ステータス絞り込み `fulfillmentStatuses` に `INVOICE_UNCONFIRMED` が無いので、APIでは絞らず手元で Unshipped / PartiallyShipped / Shipped / InvoiceUnconfirmed だけ残す。保存表記は従来どおり `Shipped` など。  
+- 新APIが最初のページで失敗したら、廃止前の `getOrders` / `getOrderItems` へ戻す。  
+- 返金: `sp_api_refunds` が `list_transactions` をページ送りし、`DEFERRED` は除外。`RELEASED` と `DEFERRED_RELEASED` の Refund だけ使う。金額は商品代金＋商品税＋送料（手数料差引後の合計は使わない）。  
+- 財務ロール未許可で新APIが失敗したら、従来の `listFinancialEvents` → 返品レポート。  
+- 注文レポート（出荷・請求）の `recipient-company-name` 列追加は、HIRIO がそのレポートを取り込んでいないのでコード変更なし。返品レポートは列名で読む。  
+- 試験: `python/desktop/tests/test_sp_api_orders.py` / `test_sp_api_refunds.py` / `test_sp_api_sales_sync.py` 22件 OK。実APIは未呼び出し。  
+- **反映は HIRIO 再起動**。毎朝の同期ジョブも再起動後のコードを使う。  
 **2026-12-13（撮影終了→購入一覧の中古画像同期）:** `purchase_photo_sync`。ルート／店舗の撮影終了で SKU 一致の購入台帳へ画像を追加＋`use_images`。UI に同期メモ。試験 `test_purchase_photo_sync`。  
 **2026-12-13（画像管理 JANグループ D&D マージ）:** 分断された同一JANをドラッグで寄せる `reorder_records_into_group`。試験 `test_image_group_merge`。**HIRIO再起動**で反映。  
 **2026-12-13（デスクトップ Session0／二重起動ゾンビ対策）:**  

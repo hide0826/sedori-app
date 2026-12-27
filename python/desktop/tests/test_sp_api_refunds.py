@@ -8,9 +8,11 @@ from desktop.services.sp_api_refunds import (
     apply_refund_to_sale,
     estimate_refund_amount,
     fba_return_row_to_refund,
+    fetch_refund_records_from_sp_api,
     flat_return_row_to_refund,
     merge_refund_records,
     parse_finance_refund_events,
+    parse_finance_transactions,
     parse_tsv_text,
     wait_report_done,
 )
@@ -74,6 +76,165 @@ def test_parse_finance_refund_events():
     assert len(rows) == 1
     assert rows[0]["sku"] == "SKU-C"
     assert rows[0]["refund_amount"] == 2500
+
+
+def test_parse_finance_transactions_skips_deferred_and_keeps_released():
+    body = {
+        "payload": {
+            "transactions": [
+                {
+                    "transactionType": "Refund",
+                    "transactionStatus": "DEFERRED",
+                    "description": "Refund",
+                    "postedDate": "2026-08-01T00:00:00Z",
+                    "relatedIdentifiers": [
+                        {"relatedIdentifierName": "ORDER_ID", "relatedIdentifierValue": "503-d"}
+                    ],
+                    "items": [
+                        {
+                            "contexts": [
+                                {"contextType": "ProductContext", "sku": "SKU-D", "quantityShipped": 1}
+                            ],
+                            "breakdowns": [
+                                {
+                                    "breakdownType": "ProductCharges",
+                                    "breakdowns": [
+                                        {
+                                            "breakdownType": "OurPricePrincipal",
+                                            "breakdownAmount": {"currencyAmount": -900},
+                                        }
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                },
+                {
+                    "transactionType": "Refund",
+                    "transactionStatus": "Released",
+                    "description": "Refund",
+                    "postedDate": "2026-08-02T00:00:00Z",
+                    "relatedIdentifiers": [
+                        {"relatedIdentifierName": "ORDER_ID", "relatedIdentifierValue": "503-r"}
+                    ],
+                    "items": [
+                        {
+                            "totalAmount": {"currencyAmount": -700},
+                            "contexts": [
+                                {"contextType": "ProductContext", "sku": "SKU-R", "quantityShipped": 1}
+                            ],
+                            "breakdowns": [
+                                {
+                                    "breakdownType": "ProductCharges",
+                                    "breakdownAmount": {"currencyAmount": -1000},
+                                    "breakdowns": [
+                                        {
+                                            "breakdownType": "OurPricePrincipal",
+                                            "breakdownAmount": {"currencyAmount": -1000},
+                                        }
+                                    ],
+                                },
+                                {
+                                    "breakdownType": "Tax",
+                                    "breakdowns": [
+                                        {
+                                            "breakdownType": "OurPriceTax",
+                                            "breakdownAmount": {"currencyAmount": -100},
+                                        }
+                                    ],
+                                },
+                                {
+                                    "breakdownType": "AmazonFees",
+                                    "breakdownAmount": {"currencyAmount": 300},
+                                },
+                            ],
+                        }
+                    ],
+                },
+                {
+                    "transactionType": "Shipment",
+                    "transactionStatus": "RELEASED",
+                    "description": "Order Payment",
+                    "relatedIdentifiers": [
+                        {"relatedIdentifierName": "ORDER_ID", "relatedIdentifierValue": "503-s"}
+                    ],
+                    "items": [
+                        {
+                            "contexts": [
+                                {"contextType": "ProductContext", "sku": "SKU-S", "quantityShipped": 1}
+                            ]
+                        }
+                    ],
+                },
+            ]
+        }
+    }
+    rows = parse_finance_transactions(body)
+    assert len(rows) == 1
+    assert rows[0]["order_id"] == "503-r"
+    assert rows[0]["sku"] == "SKU-R"
+    # 手数料差引後の -700 ではなく、商品代金1000＋税100
+    assert rows[0]["refund_amount"] == 1100
+
+
+def test_fetch_refunds_pages_transactions_and_resends_posted_after():
+    calls = []
+
+    class _Client:
+        def list_transactions(self, **kwargs):
+            calls.append(kwargs)
+            if kwargs.get("next_token") == "n2":
+                return {"payload": {"transactions": []}}
+            return {
+                "payload": {
+                    "nextToken": "n2",
+                    "transactions": [
+                        {
+                            "transactionType": "Refund",
+                            "transactionStatus": "DEFERRED_RELEASED",
+                            "postedDate": "2026-08-03T00:00:00Z",
+                            "relatedIdentifiers": [
+                                {
+                                    "relatedIdentifierName": "ORDER_ID",
+                                    "relatedIdentifierValue": "503-p",
+                                }
+                            ],
+                            "items": [
+                                {
+                                    "contexts": [
+                                        {
+                                            "contextType": "ProductContext",
+                                            "sku": "SKU-P",
+                                            "quantityShipped": 1,
+                                        }
+                                    ],
+                                    "breakdowns": [
+                                        {
+                                            "breakdownType": "OurPricePrincipal",
+                                            "breakdownAmount": {"currencyAmount": -450},
+                                        }
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            }
+
+        def list_financial_events(self, **kwargs):
+            raise AssertionError("新APIが成功したら従来APIは呼ばない")
+
+        def create_report(self, *args, **kwargs):
+            raise RuntimeError("report skipped")
+
+    result = fetch_refund_records_from_sp_api(_Client(), days=7)
+    assert len(calls) == 2
+    assert calls[0]["posted_after"]
+    assert calls[1]["posted_after"] == calls[0]["posted_after"]
+    assert calls[1]["next_token"] == "n2"
+    assert result["finances_available"] is True
+    assert result["refunds"][0]["sku"] == "SKU-P"
+    assert result["refunds"][0]["refund_amount"] == 450
 
 
 def test_merge_and_estimate_and_apply():

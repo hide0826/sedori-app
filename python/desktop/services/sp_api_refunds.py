@@ -5,6 +5,7 @@ SP-API から返品・返金情報を取得し、販売DB更新用の辞書に�
 
 方針:
 - Finances API（返金額の正）は Finance ロールが必要なため、使えるときだけ使う
+- 返金実額は Finances API v2024-06-19 listTransactions を先に使い、使えなければ従来の listFinancialEvents へ戻す
 - 使えるロール向けに Reports API を主経路にする
   - FBA: GET_FBA_FULFILLMENT_CUSTOMER_RETURNS_DATA（料金ロールで可）
   - 自己発送含む: GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE（在庫と注文の追跡で可・Refunded Amount あり）
@@ -224,6 +225,137 @@ def flat_return_row_to_refund(row: Mapping[str, str]) -> Optional[Dict[str, Any]
     }
 
 
+def _related_id(rows: Any, name: str) -> str:
+    if not isinstance(rows, list):
+        return ""
+    want = name.upper()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        key = str(
+            row.get("relatedIdentifierName")
+            or row.get("related_identifier_name")
+            or ""
+        ).upper()
+        if key == want:
+            return str(
+                row.get("relatedIdentifierValue")
+                or row.get("related_identifier_value")
+                or ""
+            ).strip()
+    return ""
+
+
+def _breakdown_money(node: Mapping[str, Any]) -> int:
+    amount = node.get("breakdownAmount") or node.get("breakdown_amount") or {}
+    if isinstance(amount, dict) and "currencyAmount" in amount and "Amount" not in amount and "amount" not in amount:
+        amount = {"amount": amount.get("currencyAmount")}
+    if isinstance(amount, dict):
+        raw = amount.get("Amount")
+        if raw is None:
+            raw = amount.get("amount")
+        return abs(_to_int_money(raw))
+    return abs(_to_int_money(amount))
+
+
+def _walk_breakdown_amount(nodes: Any, names: set[str]) -> Optional[int]:
+    if not isinstance(nodes, list):
+        return None
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        kind = str(node.get("breakdownType") or node.get("breakdown_type") or "").strip()
+        if kind in names:
+            return _breakdown_money(node)
+        nested = _walk_breakdown_amount(node.get("breakdowns"), names)
+        if nested is not None:
+            return nested
+    return None
+
+
+def _refund_amount_from_item(item: Mapping[str, Any]) -> Optional[int]:
+    """
+    返金の商品代金。手数料差引後の totalAmount は使わない。
+    従来の Principal 合算に近づけるため、商品代金＋商品税＋送料を足す。
+    """
+    breakdowns = item.get("breakdowns")
+    principal = _walk_breakdown_amount(breakdowns, {"OurPricePrincipal"})
+    if principal is None:
+        principal = _walk_breakdown_amount(breakdowns, {"ProductCharges", "Principal"})
+    if principal is None:
+        return None
+    tax = _walk_breakdown_amount(breakdowns, {"OurPriceTax"}) or 0
+    shipping = _walk_breakdown_amount(breakdowns, {"ShippingPrincipal", "ShippingCharge"}) or 0
+    return int(principal) + int(tax) + int(shipping)
+
+
+def _product_context(item: Mapping[str, Any]) -> Dict[str, Any]:
+    contexts = item.get("contexts")
+    if not isinstance(contexts, list):
+        return {}
+    for ctx in contexts:
+        if not isinstance(ctx, dict):
+            continue
+        kind = str(ctx.get("contextType") or ctx.get("context_type") or "")
+        if kind == "ProductContext" or ctx.get("sku"):
+            return ctx
+    return {}
+
+
+def parse_finance_transactions(body: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """listTransactions の返金取引を、従来の返金レコードへ揃える。"""
+    payload = _payload(body)
+    rows = payload.get("transactions")
+    if not isinstance(rows, list):
+        rows = body.get("transactions") if isinstance(body.get("transactions"), list) else []
+    out: List[Dict[str, Any]] = []
+    released = {"", "RELEASED", "DEFERRED_RELEASED"}
+    for tx in rows:
+        if not isinstance(tx, dict):
+            continue
+        status = str(tx.get("transactionStatus") or tx.get("transaction_status") or "").strip().upper()
+        if status not in released:
+            continue
+        kind = str(tx.get("transactionType") or tx.get("transaction_type") or "").strip().lower()
+        desc = str(tx.get("description") or "").strip().lower()
+        if "refund" not in kind and "refund" not in desc:
+            continue
+        order_id = _related_id(tx.get("relatedIdentifiers") or tx.get("related_identifiers"), "ORDER_ID")
+        posted = str(tx.get("postedDate") or tx.get("posted_date") or "").strip()
+        items = tx.get("items") if isinstance(tx.get("items"), list) else []
+        matched = False
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            ctx = _product_context(item)
+            sku = str(ctx.get("sku") or item.get("sku") or "").strip()
+            if not order_id or not sku:
+                continue
+            amount = _refund_amount_from_item(item)
+            qty = _to_int_qty(ctx.get("quantityShipped") or ctx.get("quantity_shipped"), default=1)
+            out.append(
+                {
+                    "order_id": order_id,
+                    "sku": sku,
+                    "return_quantity": qty,
+                    "refund_amount": amount if amount and amount > 0 else None,
+                    "return_date": posted,
+                    "reason": "RefundTransaction",
+                    "status": "Refunded",
+                    "source": "finances_api",
+                }
+            )
+            matched = True
+        if matched:
+            continue
+    return out
+
+
+def _finance_next_token(body: Dict[str, Any]) -> str:
+    payload = _payload(body)
+    return str(payload.get("nextToken") or body.get("nextToken") or "").strip()
+
+
 def parse_finance_refund_events(body: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Finances FinancialEvents.RefundEventList を正規化する。"""
     payload = _payload(body)
@@ -366,14 +498,40 @@ def fetch_refund_records_from_sp_api(
     # 1) Finances（ロールがあれば金額の正）
     try:
         if on_progress:
-            on_progress("Finances API で返金イベントを確認中…")
+            on_progress("Finances API で返金を確認中…")
         posted_after = created_after_iso(days=days)
-        body = client.list_financial_events(posted_after=posted_after)
-        fin_rows = parse_finance_refund_events(body)
+        fin_rows: List[Dict[str, Any]] = []
+        used_transactions = False
+        if hasattr(client, "list_transactions"):
+            try:
+                next_token: Optional[str] = None
+                pages = 0
+                while True:
+                    pages += 1
+                    if pages > 50:
+                        errors.append("Finances 取引のページ上限（50）に達したため打ち切りました。")
+                        break
+                    # 次ページでも postedAfter を同じ値で付け直す
+                    body = client.list_transactions(
+                        posted_after=posted_after,
+                        next_token=next_token,
+                    )
+                    fin_rows.extend(parse_finance_transactions(body))
+                    next_token = _finance_next_token(body) or None
+                    if not next_token:
+                        break
+                used_transactions = True
+            except Exception as exc:  # noqa: BLE001
+                if on_progress:
+                    on_progress(f"新しい財務APIが使えないため、従来の取得へ戻します: {exc}")
+                fin_rows = []
+        if not used_transactions:
+            body = client.list_financial_events(posted_after=posted_after)
+            fin_rows = parse_finance_refund_events(body)
         records.extend(fin_rows)
         finances_available = True
         if on_progress:
-            on_progress(f"Finances 返金イベント: {len(fin_rows)} 件")
+            on_progress(f"Finances 返金: {len(fin_rows)} 件")
     except Exception as exc:  # noqa: BLE001
         msg = str(exc)
         if "403" in msg or "Unauthorized" in msg:

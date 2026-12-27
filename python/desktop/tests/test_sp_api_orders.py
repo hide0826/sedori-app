@@ -60,8 +60,181 @@ def test_sales_method_from_order():
 def test_transaction_method_countable():
     assert "shipped" in SALE_COUNTABLE_TX_METHODS
     assert "unshipped" in SALE_COUNTABLE_TX_METHODS
+    assert "invoice_unconfirmed" in SALE_COUNTABLE_TX_METHODS
     assert transaction_method_from_order({"OrderStatus": "Unshipped"}) == "Unshipped"
+    assert transaction_method_from_order({"OrderStatus": "INVOICE_UNCONFIRMED"}) == "InvoiceUnconfirmed"
     assert "pending" not in SALE_COUNTABLE_TX_METHODS
+
+
+def test_extract_search_orders_page_maps_v2026_fields():
+    body = {
+        "orders": [
+            {
+                "orderId": "503-1234567-7654321",
+                "createdTime": "2026-08-01T12:00:00Z",
+                "fulfillment": {
+                    "fulfillmentStatus": "SHIPPED",
+                    "fulfilledBy": "AMAZON",
+                },
+                "orderItems": [
+                    {
+                        "quantityOrdered": 2,
+                        "product": {"sellerSku": "SKU-NEW", "title": "新API商品"},
+                        "proceeds": {
+                            "breakdowns": [
+                                {"type": "ITEM", "subtotal": {"amount": "3000", "currencyCode": "JPY"}},
+                                {
+                                    "type": "TAX",
+                                    "subtotal": {"amount": "300", "currencyCode": "JPY"},
+                                    "detailedBreakdowns": [
+                                        {"subtype": "ITEM", "value": {"amount": "300", "currencyCode": "JPY"}}
+                                    ],
+                                },
+                            ]
+                        },
+                    }
+                ],
+            },
+            {
+                "orderId": "503-0000000-0000001",
+                "createdTime": "2026-08-01T12:00:00Z",
+                "fulfillment": {"fulfillmentStatus": "PENDING", "fulfilledBy": "MERCHANT"},
+                "orderItems": [],
+            },
+        ],
+        "pagination": {"nextToken": "page-2"},
+    }
+    orders, token = extract_orders_page(body)
+    assert token == "page-2"
+    assert orders[0]["AmazonOrderId"] == "503-1234567-7654321"
+    assert orders[0]["OrderStatus"] == "Shipped"
+    assert orders[0]["FulfillmentChannel"] == "AFN"
+    assert sales_method_from_order(orders[0]) == "FBA"
+    payload = order_item_to_sale_payload(orders[0], orders[0]["_items"][0])
+    assert payload is not None
+    assert payload["sku"] == "SKU-NEW"
+    assert payload["quantity"] == 2
+    assert payload["sale_price"] == 3300
+    assert payload["transaction_method"] == "Shipped"
+
+
+def test_fetch_sale_payloads_uses_search_orders_and_skips_pending():
+    from desktop.services.sp_api_orders import fetch_sale_payloads_from_sp_api
+
+    class _Client:
+        def search_orders(self, **kwargs):
+            assert kwargs["created_after"]
+            assert "FULFILLMENT" in kwargs["included_data"]
+            assert "PROCEEDS" in kwargs["included_data"]
+            if kwargs.get("pagination_token") == "page-2":
+                return {
+                    "orders": [
+                        {
+                            "orderId": "503-2",
+                            "createdTime": "2026-08-02T00:00:00Z",
+                            "fulfillment": {
+                                "fulfillmentStatus": "INVOICE_UNCONFIRMED",
+                                "fulfilledBy": "MERCHANT",
+                            },
+                            "orderItems": [
+                                {
+                                    "quantityOrdered": 1,
+                                    "product": {"sellerSku": "SKU-M", "title": "自己発送"},
+                                    "proceeds": {
+                                        "breakdowns": [
+                                            {"type": "ITEM", "subtotal": {"amount": "1200"}}
+                                        ]
+                                    },
+                                }
+                            ],
+                        }
+                    ]
+                }
+            return {
+                "orders": [
+                    {
+                        "orderId": "503-1",
+                        "createdTime": "2026-08-01T00:00:00Z",
+                        "fulfillment": {"fulfillmentStatus": "UNSHIPPED", "fulfilledBy": "AMAZON"},
+                        "orderItems": [
+                            {
+                                "quantityOrdered": 1,
+                                "product": {"sellerSku": "SKU-A", "title": "FBA"},
+                                "proceeds": {
+                                    "breakdowns": [{"type": "ITEM", "subtotal": {"amount": "800"}}]
+                                },
+                            }
+                        ],
+                    },
+                    {
+                        "orderId": "503-pending",
+                        "createdTime": "2026-08-01T00:00:00Z",
+                        "fulfillment": {"fulfillmentStatus": "PENDING", "fulfilledBy": "AMAZON"},
+                        "orderItems": [
+                            {
+                                "quantityOrdered": 1,
+                                "product": {"sellerSku": "SKU-P", "title": "保留"},
+                                "proceeds": {
+                                    "breakdowns": [{"type": "ITEM", "subtotal": {"amount": "100"}}]
+                                },
+                            }
+                        ],
+                    },
+                ],
+                "pagination": {"nextToken": "page-2"},
+            }
+
+        def get_order_items(self, order_id, next_token=None):
+            raise AssertionError("新APIでは明細の別取得をしない")
+
+    result = fetch_sale_payloads_from_sp_api(_Client(), days=7, sleep_sec=0)
+    skus = [row["sku"] for row in result["sales"]]
+    assert skus == ["SKU-A", "SKU-M"]
+    assert result["sales"][1]["sales_method"] == "自己発送"
+    assert result["sales"][1]["transaction_method"] == "InvoiceUnconfirmed"
+    assert result["errors"] == []
+
+
+def test_fetch_sale_payloads_falls_back_to_v0():
+    from desktop.services.sp_api_orders import fetch_sale_payloads_from_sp_api
+
+    class _Client:
+        def search_orders(self, **kwargs):
+            raise RuntimeError("HTTP 403")
+
+        def get_orders(self, **kwargs):
+            return {
+                "payload": {
+                    "Orders": [
+                        {
+                            "AmazonOrderId": "503-old",
+                            "PurchaseDate": "2026-08-01T00:00:00Z",
+                            "OrderStatus": "Shipped",
+                            "FulfillmentChannel": "MFN",
+                        }
+                    ]
+                }
+            }
+
+        def get_order_items(self, order_id, next_token=None):
+            return {
+                "payload": {
+                    "OrderItems": [
+                        {
+                            "SellerSKU": "SKU-OLD",
+                            "Title": "旧API",
+                            "QuantityOrdered": 1,
+                            "ItemPrice": {"Amount": "1500"},
+                        }
+                    ]
+                }
+            }
+
+    result = fetch_sale_payloads_from_sp_api(_Client(), days=7, sleep_sec=0)
+    assert len(result["sales"]) == 1
+    assert result["sales"][0]["sku"] == "SKU-OLD"
+    assert result["sales"][0]["sale_price"] == 1500
+    assert result["sales"][0]["sales_method"] == "自己発送"
 
 
 def test_order_item_to_sale_payload():
