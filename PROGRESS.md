@@ -2,12 +2,25 @@
 
 本体デスクトップ（PySide6）＋事務PWA の詳細。HIRIO 全体の地図は [`C:\HIRIO\PROGRESS.md`](../../PROGRESS.md)。
 
-更新日: 2026-12-27（欠品テンプレとレシート控え）
+更新日: 2027-01-02（取込分の商品名をAmazonカタログタイトルへ）
 
 ---
 
 ## いまの状態
 
+**2027-01-02（取込92件の商品名をAmazonカタログタイトルへ）:**  
+- 対象は直前に台帳から入れた92件だけ。既存行の商品名は触っていない。  
+- 優先: 台帳 `amazon_title` → `asin_main_image_cache.json` の title → 不足7件は `.venv` から SP-API `get_catalog_item`。  
+- 92件すべて置換。`products.product_name` も更新。スナップショット `Amazon商品名残り_*`。  
+- バックアップ: `python/desktop/data/backup_before_amazon_title_20270102_191041`。  
+- **仕入DB再読込済**。コード変更なし。  
+**2027-01-02（12/3以降の仕入を仕入DBへ取込）:**  
+- 原因: 12/11以降の出品本線がスタンバイ→プライスターCSVになり、ネット仕入の仕入DB保存を通らなくなった。仕入DB最終保存は 2026-12-06。  
+- 対応: `shared/hit_purchases.jsonl` の入力日 2026-12-03 以降で、SKU（末尾 `re` 含む）が仕入DBに無い行を `purchase_to_inventory_row` 相当で追加。スタンバイ・未出品も含む。  
+- 件数: スナップショット 1674→1766、画面（DBのみ行込み）1675→**1767**。追加92（ready 86／sold 5／unlistable 1）。既存 5件スキップ（A0004／A0009／A0010／A0011／A0051）。  
+- 仕入れ日は証憑のメルカリ購入日時優先（無いときは台帳 `at`）。出品日は空のまま（後の同期で埋まる想定）。  
+- バックアップ: `python/desktop/data/backup_before_ledger_import_20270102_190554`（`hirio.db`／`hirio_product_purchase.db`／`import_report.json`）。  
+- **仕入DB再読込済**（先に保存しない）。コード変更なし。  
 **2026-12-27（欠品テンプレとレシート控え）:** `missing_keywords.json` の条件説明を1行にし、custom4〜6（イヤホン残量／電話子機電池対象外／子機電池交換済み）を追加。未保存だったレシート控え3件もリポジトリへ入れた。DBバックアップ・ログ・認証情報・`.bak` は入れない。  
 **2026-12-27（SP-API 注文・返金の新API移行）:**  
 - 販売取込: `sp_api_orders.fetch_sale_payloads_from_sp_api` が `search_orders`（`GET /orders/2026-01-01/orders`、`includedData=FULFILLMENT,PROCEEDS`）を先に使う。明細は同じ応答の `orderItems`。  
